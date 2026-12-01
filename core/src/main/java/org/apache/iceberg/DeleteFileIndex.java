@@ -68,6 +68,8 @@ import org.apache.iceberg.util.Tasks;
  * file.
  */
 class DeleteFileIndex {
+  static final DeleteFileIndex EMPTY = new DeleteFileIndex(null, null, null, null, null, null);
+
   private static final DeleteFile[] EMPTY_DELETES = new DeleteFile[0];
   private static final Set<Integer> DELETE_FILE_PATH_COLUMN =
       Set.of(MetadataColumns.DELETE_FILE_PATH.fieldId());
@@ -157,6 +159,20 @@ class DeleteFileIndex {
     return forDataFile(file.dataSequenceNumber(), file);
   }
 
+  DeleteFile[] forDataFileWithDV(DataFile file, DeleteFile dv) {
+    if (isEmpty) {
+      return new DeleteFile[] {dv};
+    }
+
+    long sequenceNumber = file.dataSequenceNumber();
+    ValidationException.check(
+        findDV(sequenceNumber, file) == null, "Multiple deletion vectors for %s", file.location());
+    return concat(
+        findGlobalDeletes(sequenceNumber, file),
+        findEqPartitionDeletes(sequenceNumber, file),
+        new DeleteFile[] {dv});
+  }
+
   DeleteFile[] forDataFile(long sequenceNumber, DataFile file) {
     if (isEmpty) {
       return EMPTY_DELETES;
@@ -225,7 +241,8 @@ class DeleteFileIndex {
     if (dv != null) {
       ValidationException.check(
           dv.dataSequenceNumber() >= seq,
-          "DV data sequence number (%s) must be greater than or equal to data file sequence number (%s)",
+          "DV data sequence number (%s) must be greater than or equal to data file sequence number"
+              + " (%s)",
           dv.dataSequenceNumber(),
           seq);
       validatePartitionMatch(dv, dataFile);

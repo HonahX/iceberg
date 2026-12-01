@@ -100,6 +100,7 @@ public class DataTableScan extends BaseTableScan {
     ManifestFile root = RootManifestFile.from(snapshot, table().location(), table().io());
     FilePlanner planner =
         new FilePlanner(table().io(), root, tableSchema(), specs())
+            .schemasById(schemas())
             .filterData(filter())
             .caseSensitive(isCaseSensitive())
             .scanMetrics(scanMetrics())

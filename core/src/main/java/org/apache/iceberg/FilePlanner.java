@@ -52,14 +52,13 @@ import org.apache.iceberg.util.ThreadPools;
  * colocated deletion vector is attached to its task as a {@link DeleteFile}.
  */
 class FilePlanner {
-  private static final DeleteFile[] NO_DELETES = new DeleteFile[0];
-
   private final FileIO io;
   private final ManifestFile root;
   private final Schema tableSchema;
   private final Map<Integer, PartitionSpec> specsById;
   private final Map<Integer, TaskContext> taskContextsBySpec = Maps.newHashMap();
 
+  private Map<Integer, Schema> schemasById = null;
   private String tableLocation = null;
   private Expression dataFilter = Expressions.alwaysTrue();
   private Set<Integer> statsFieldIds = null;
@@ -78,6 +77,11 @@ class FilePlanner {
     this.root = root;
     this.tableSchema = tableSchema;
     this.specsById = ImmutableMap.copyOf(specsById);
+  }
+
+  FilePlanner schemasById(Map<Integer, Schema> newSchemasById) {
+    this.schemasById = newSchemasById;
+    return this;
   }
 
   FilePlanner tableLocation(String newTableLocation) {
@@ -131,6 +135,7 @@ class FilePlanner {
   CloseableIterable<FileScanTask> planFiles() {
     List<DataFile> rootDataFiles = Lists.newArrayList();
     List<ManifestFile> leafManifests = Lists.newArrayList();
+    List<ManifestFile> deleteManifests = Lists.newArrayList();
 
     try (CloseableIterable<TrackedFile> rootEntries = reader(root)) {
       for (TrackedFile entry : rootEntries) {
@@ -142,7 +147,13 @@ class FilePlanner {
             leafManifests.add(TrackedFileAdapters.asManifestFile(entry));
             break;
           case DELETE_MANIFEST:
-            throw new UnsupportedOperationException("v3 and earlier deletes are not yet supported");
+            Preconditions.checkArgument(
+                entry.manifestInfo() != null
+                    && entry.manifestInfo().formatVersion() == ManifestInfo.PRE_V4_FORMAT_VERSION,
+                "Expected a pre-v4 delete manifest: %s",
+                entry.location());
+            deleteManifests.add(TrackedFileAdapters.asManifestFile(entry));
+            break;
           default:
             throw new UnsupportedOperationException(
                 "Unsupported file type in root manifest: " + entry.contentType());
@@ -171,7 +182,29 @@ class FilePlanner {
         CloseableIterable.concat(
             ImmutableList.of(CloseableIterable.of(rootDataFiles), leafDataFiles));
 
-    return CloseableIterable.transform(dataFiles, this::createTask);
+    DeleteFileIndex deleteIndex = deleteIndex(deleteManifests);
+    return CloseableIterable.transform(dataFiles, file -> createTask(file, deleteIndex));
+  }
+
+  private DeleteFileIndex deleteIndex(List<ManifestFile> deleteManifests) {
+    if (deleteManifests.isEmpty()) {
+      return DeleteFileIndex.EMPTY;
+    }
+
+    scanMetrics.totalDeleteManifests().increment((long) deleteManifests.size());
+    DeleteFileIndex.Builder builder =
+        DeleteFileIndex.builderFor(io, deleteManifests)
+            .schemasById(schemasById)
+            .specsById(specsById)
+            .filterData(dataFilter)
+            .caseSensitive(caseSensitive)
+            .scanMetrics(scanMetrics)
+            .planWith(executorService);
+    if (ignoreResiduals) {
+      builder.ignoreResiduals();
+    }
+
+    return builder.build();
   }
 
   private CloseableIterable<DataFile> dataFiles(ManifestFile leaf) {
@@ -201,16 +234,18 @@ class FilePlanner {
     return builder.build();
   }
 
-  private FileScanTask createTask(DataFile dataFile) {
+  private FileScanTask createTask(DataFile dataFile, DeleteFileIndex deleteIndex) {
     TaskContext context =
         taskContextsBySpec.computeIfAbsent(dataFile.specId(), this::newTaskContext);
 
-    DeleteFile[] deletes = NO_DELETES;
+    DeleteFile[] deletes;
     if (dataFile.deletionVector() != null) {
       TrackedFile tracked = TrackedFileAdapters.asTrackedFileUnchecked(dataFile);
       DeleteFile dv = TrackedFileAdapters.asDVDeleteFile(tracked, specsById);
       scanMetrics.dvs().increment();
-      deletes = new DeleteFile[] {dv};
+      deletes = deleteIndex.forDataFileWithDV(dataFile, dv);
+    } else {
+      deletes = deleteIndex.forDataFile(dataFile);
     }
 
     ScanMetricsUtil.fileTask(scanMetrics, dataFile, deletes);
