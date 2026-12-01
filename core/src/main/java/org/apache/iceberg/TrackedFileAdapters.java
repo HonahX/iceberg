@@ -769,8 +769,9 @@ class TrackedFileAdapters {
 
     @Override
     public FileFormat fileFormat() {
-      // Manifest files before v4 are always Avro.
-      return FileFormat.AVRO;
+      return manifest.formatVersion() == ManifestInfo.PRE_V4_FORMAT_VERSION
+          ? FileFormat.AVRO
+          : FileFormat.PARQUET;
     }
 
     @Override

@@ -1662,6 +1662,24 @@ class TestV4ManifestWriter {
   }
 
   @Test
+  void singleSpecLeafCarriesItsSpecId() throws IOException {
+    OutputFile output = new InMemoryOutputFile("leaf.parquet");
+    V4ManifestWriter writer =
+        V4ManifestWriter.createLeaf(
+            EncryptionUtil.plainAsEncryptedOutput(output),
+            SPECS,
+            STATS_TYPE,
+            Map.of(),
+            SCHEMA.schemaId(),
+            COMMIT_SNAPSHOT_ID);
+    try (writer) {
+      writer.append(FILE_B);
+    }
+
+    assertThat(writer.toTrackedManifest().specId()).isEqualTo(FILE_B.specId());
+  }
+
+  @Test
   public void leafManifestInfoAppend() throws IOException {
     OutputFile output = new InMemoryOutputFile("manifest.parquet");
     V4ManifestWriter writer =
@@ -1679,6 +1697,7 @@ class TestV4ManifestWriter {
 
     assertThat(writer.assignedRowIds()).isEqualTo(FILE_A.recordCount() + FILE_B.recordCount());
 
+    assertThat(writer.toTrackedManifest().specId()).isNull();
     ManifestInfo stats = writer.toTrackedManifest().manifestInfo();
     assertThat(stats.addedFilesCount()).isEqualTo(2);
     assertThat(stats.addedRowsCount()).isEqualTo(FILE_A.recordCount() + FILE_B.recordCount());
