@@ -118,7 +118,7 @@ class FastAppend extends SnapshotProducer<AppendFiles> implements AppendFiles {
         manifest.sequenceNumber() == -1, "Sequence number must be assigned during commit");
 
     if (ops().current().formatVersion() >= 4) {
-      summaryBuilder.merge(V4AppendManifest.summary(ops(), manifest, snapshotId()));
+      summaryBuilder.merge(summarizeV4AppendManifest(manifest));
       appendManifests.add(manifest);
     } else if (canInheritSnapshotId() && manifest.snapshotId() == null) {
       summaryBuilder.addedManifest(manifest);
