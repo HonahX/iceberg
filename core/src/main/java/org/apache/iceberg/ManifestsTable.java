@@ -52,6 +52,8 @@ public class ManifestsTable extends BaseMetadataTable {
                       Types.NestedField.optional(12, "lower_bound", Types.StringType.get()),
                       Types.NestedField.optional(13, "upper_bound", Types.StringType.get())))));
 
+  private static final Schema V4_SCHEMA = V4ManifestsTable.schema(SNAPSHOT_SCHEMA);
+
   ManifestsTable(Table table) {
     this(table, table.name() + ".manifests");
   }
@@ -67,7 +69,7 @@ public class ManifestsTable extends BaseMetadataTable {
 
   @Override
   public Schema schema() {
-    return SNAPSHOT_SCHEMA;
+    return TableUtil.formatVersion(table()) >= 4 ? V4_SCHEMA : SNAPSHOT_SCHEMA;
   }
 
   @Override
@@ -76,6 +78,10 @@ public class ManifestsTable extends BaseMetadataTable {
   }
 
   protected DataTask task(TableScan scan) {
+    if (scan.snapshot().rootManifestLocation() != null) {
+      return V4ManifestsTable.task(table(), scan.snapshot(), schema(), scan.schema(), false);
+    }
+    boolean v4 = TableUtil.formatVersion(table()) >= 4;
     FileIO io = table().io();
     String location = scan.snapshot().manifestListLocation();
     Map<Integer, PartitionSpec> specs = Maps.newHashMap(table().specs());
@@ -88,13 +94,18 @@ public class ManifestsTable extends BaseMetadataTable {
         scan.snapshot().allManifests(io),
         manifest -> {
           PartitionSpec spec = specs.get(manifest.partitionSpecId());
-          return ManifestsTable.manifestFileToRow(spec, manifest);
+          StaticDataTask.Row row = ManifestsTable.manifestFileToRow(spec, manifest);
+          return v4 ? V4ManifestsTable.legacyRow(row) : row;
         });
   }
 
   private class ManifestsTableScan extends StaticTableScan {
     ManifestsTableScan(Table table) {
-      super(table, SNAPSHOT_SCHEMA, MetadataTableType.MANIFESTS, ManifestsTable.this::task);
+      super(
+          table,
+          ManifestsTable.this.schema(),
+          MetadataTableType.MANIFESTS,
+          ManifestsTable.this::task);
     }
   }
 
