@@ -79,12 +79,15 @@ final class V4MetadataEntries {
         file -> {
           if (file.contentType() == FileContent.DATA) {
             return content(file, specs, null, includeRowDvs);
-          } else if (!file.tracking().isLive() || skipLeaves.contains(file.location())) {
+          } else if (!file.tracking().isLive()) {
             return CloseableIterable.empty();
           }
           if (file.columnFiles() != null && !file.columnFiles().isEmpty()) {
             throw new UnsupportedOperationException(
                 "Cannot read a manifest with column updates: " + file.location());
+          }
+          if (skipLeaves.contains(file.location())) {
+            return CloseableIterable.empty();
           }
           ManifestFile leaf = TrackedFileAdapters.asManifestFile(file);
           Mask mask = liveOnly ? null : new Mask(file);

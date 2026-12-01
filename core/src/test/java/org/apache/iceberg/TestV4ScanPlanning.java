@@ -22,6 +22,7 @@ import static org.apache.iceberg.V4TestHelpers.dataFile;
 import static org.apache.iceberg.V4TestHelpers.writeTrackedFiles;
 import static org.apache.iceberg.types.Types.NestedField.optional;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.File;
@@ -29,6 +30,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.encryption.EncryptionUtil;
 import org.apache.iceberg.expressions.Expressions;
@@ -43,6 +45,8 @@ import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TestV4ScanPlanning {
   private static final Schema SCHEMA =
@@ -366,7 +370,172 @@ class TestV4ScanPlanning {
         .containsExactly(Arrays.asList(Map.of(oldId, 3L), null));
   }
 
-  private Table metadataTable(int version) {
+  @Test
+  void filesProjectNewPartitionFieldsAcrossSpecEvolution() throws IOException {
+    Table table = metadataTable(4);
+    int oldSpec = table.spec().specId();
+    table
+        .newAppend()
+        .appendFile(
+            DataFiles.builder(table.spec())
+                .withPath(FILE_A)
+                .withRecordCount(1)
+                .withFileSizeInBytes(8)
+                .build())
+        .commit();
+    table.updateSpec().addField("data").commit();
+    table
+        .newAppend()
+        .appendFile(
+            DataFiles.builder(table.spec())
+                .withPath(FILE_B)
+                .withPartition(V4TestHelpers.partition(table.spec(), "blue"))
+                .withRecordCount(1)
+                .withFileSizeInBytes(8)
+                .build())
+        .commit();
+    Table files = MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.FILES);
+    assertThat(metadataValues(files.newScan(), "file_path", "spec_id", "partition.data"))
+        .containsExactlyInAnyOrder(
+            Arrays.asList(FILE_A, oldSpec, null), List.of(FILE_B, table.spec().specId(), "blue"));
+  }
+
+  @Test
+  void filesReadRetiredPartitionSpecsAfterTheirSourceColumnIsDropped() throws IOException {
+    Table table = metadataTable(4);
+    table.updateSpec().addField("data").commit();
+    int oldSpec = table.spec().specId();
+    table
+        .newAppend()
+        .appendFile(
+            DataFiles.builder(table.spec())
+                .withPath(FILE_A)
+                .withPartition(V4TestHelpers.partition(table.spec(), "blue"))
+                .withRecordCount(1)
+                .withFileSizeInBytes(8)
+                .build())
+        .commit();
+    table.updateSpec().removeField("data").commit();
+    table.updateSchema().deleteColumn("data").commit();
+    Table files = MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.FILES);
+    assertThat(metadataValues(files.newScan(), "file_path", "spec_id"))
+        .containsExactly(List.of(FILE_A, oldSpec));
+  }
+
+  @Test
+  void entriesPreserveReasonsForMaskedLegacyPositions() throws IOException {
+    Table table = metadataTable(3);
+    DataFiles.Builder builder =
+        DataFiles.builder(table.spec()).withFileSizeInBytes(8).withRecordCount(1);
+    DataFile old = builder.withPath(FILE_A).build();
+    table.newAppend().appendFile(old).appendFile(builder.withPath(FILE_B).build()).commit();
+    long added = table.currentSnapshot().snapshotId();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newDelete().deleteFile(old).commit();
+    long deleted = table.currentSnapshot().snapshotId();
+    Table entries =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ENTRIES);
+    assertThat(metadataValues(entries.newScan(), "data_file.file_path", "status", "snapshot_id"))
+        .containsExactlyInAnyOrder(
+            List.of(FILE_A, EntryStatus.DELETED.id(), deleted),
+            List.of(FILE_B, EntryStatus.ADDED.id(), added));
+    Table files = MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.FILES);
+    assertThat(metadataValues(files.newScan(), "file_path")).containsExactly(List.of(FILE_B));
+  }
+
+  @Test
+  void nativeManifestMasksProduceEntryChangesAndOnlyRowVectorsBecomeDeleteFiles()
+      throws IOException {
+    TestTables.TestTable table = metadataTable(4);
+    String location = table.ops().metadataFileLocation("leaf.parquet");
+    V4ManifestWriter leaf =
+        V4ManifestWriter.createLeaf(
+            EncryptionUtil.plainAsEncryptedOutput(table.io().newOutputFile(location)),
+            table.specs(),
+            STATS_TYPE,
+            Map.of(),
+            table.schema().schemaId(),
+            null);
+    try (leaf) {
+      leaf.append(dataFile(FILE_A, UNPARTITIONED_SPEC_ID, EMPTY_PARTITION_DATA));
+      leaf.append(dataFile(FILE_B, UNPARTITIONED_SPEC_ID, EMPTY_PARTITION_DATA));
+    }
+    table
+        .newFastAppend()
+        .appendManifest(TrackedFileAdapters.asManifestFile(leaf.toTrackedManifest(location)))
+        .commit();
+    long added = table.currentSnapshot().snapshotId();
+    DeleteFile dv =
+        FileMetadata.deleteFileBuilder(table.spec())
+            .ofPositionDeletes()
+            .withPath("s3://bucket/deletes.puffin")
+            .withReferencedDataFile(FILE_A)
+            .withContentOffset(4)
+            .withContentSizeInBytes(28)
+            .withFileSizeInBytes(100)
+            .withRecordCount(1)
+            .build();
+    table.newRowDelta().validateFromSnapshot(added).addDeletes(dv).commit();
+    long modified = table.currentSnapshot().snapshotId();
+
+    Table entries =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ENTRIES);
+    assertThat(
+            metadataValues(
+                entries.newScan(),
+                "data_file.file_path",
+                "status",
+                "snapshot_id",
+                "modified_snapshot_id"))
+        .containsExactlyInAnyOrder(
+            Arrays.asList(FILE_A, EntryStatus.REPLACED.id(), modified, null),
+            List.of(FILE_A, EntryStatus.MODIFIED.id(), added, modified),
+            Arrays.asList(FILE_B, EntryStatus.ADDED.id(), added, null));
+    Table deletes =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.DELETE_FILES);
+    assertThat(
+            metadataValues(
+                deletes.newScan(),
+                "file_path",
+                "content_offset",
+                "content_size_in_bytes",
+                "referenced_data_file"))
+        .containsExactly(
+            List.of(dv.location(), dv.contentOffset(), dv.contentSizeInBytes(), FILE_A));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void rejectsUnsupportedColumnUpdatesInContentMetadata(boolean manifest) throws IOException {
+    TestTables.TestTable table = metadataTable(4);
+    String location = manifest ? "s3://bucket/leaf.parquet" : FILE_A;
+    List<ColumnFile> columns =
+        List.of(
+            V4TestHelpers.columnFile(
+                "s3://bucket/update.parquet",
+                Set.of(
+                    manifest
+                        ? TrackedFile.DELETION_VECTOR.fieldId()
+                        : SCHEMA.findField("id").fieldId())));
+    TrackedFile entry =
+        manifest
+            ? V4TestHelpers.manifestRefWithColumnFiles(
+                FileContent.DATA_MANIFEST,
+                location,
+                V4TestHelpers.manifestInfo(1, 0, 0, 0, 4),
+                columns)
+            : V4TestHelpers.dataFileWithColumnFiles(location, columns);
+    commitRootManifestSnapshot(table, entry);
+
+    Table files =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ALL_FILES);
+    assertThatThrownBy(() -> metadataValues(files.newScan(), "file_path"))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageContaining("column updates")
+        .hasMessageContaining(location);
+  }
+
+  private TestTables.TestTable metadataTable(int version) {
     String name = "metadata";
     return TestTables.create(
         tableDir,
