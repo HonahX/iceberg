@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -47,6 +48,7 @@ import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.MapMaker;
+import org.apache.iceberg.relocated.com.google.common.collect.Maps;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.util.PropertyUtil;
 import org.apache.iceberg.util.Tasks;
@@ -102,45 +104,77 @@ public class CatalogUtil {
     // Reads and deletes are done using Tasks.foreach(...).suppressFailureWhenFinished to complete
     // as much of the delete work as possible and avoid orphaned data or manifest files.
 
-    Set<String> manifestListsToDelete = Sets.newHashSet();
-    Set<ManifestFile> manifestsToDelete = Sets.newHashSet();
+    Set<String> snapshotMetadata = Sets.newHashSet();
+    Map<String, ManifestFile> leaves = Maps.newHashMap();
+    List<ManifestFile> roots = Lists.newArrayList();
     for (Snapshot snapshot : metadata.snapshots()) {
-      // add all manifests to the delete set because both data and delete files should be removed
-      Iterables.addAll(manifestsToDelete, snapshot.allManifests(io));
-      // add the manifest list to the delete set, if present
-      if (snapshot.manifestListLocation() != null) {
-        manifestListsToDelete.add(snapshot.manifestListLocation());
+      if (snapshot.rootManifestLocation() != null) {
+        ManifestFile root = RootManifestFile.from(snapshot, metadata.location(), io);
+        roots.add(root);
+        snapshotMetadata.add(root.path());
+      } else {
+        snapshot
+            .allManifests(io)
+            .forEach(manifest -> leaves.putIfAbsent(manifest.path(), manifest));
+        if (snapshot.manifestListLocation() != null) {
+          snapshotMetadata.add(snapshot.manifestListLocation());
+        }
       }
     }
-
-    LOG.info("{} Manifests to delete ", manifestsToDelete.size());
-    if (LOG.isDebugEnabled()) {
-      for (ManifestFile manifest : manifestsToDelete) {
-        LOG.debug("Deleting manifest file: {}", manifest.path());
-      }
-    }
-
-    // run all of the deletes
 
     boolean gcEnabled =
         PropertyUtil.propertyAsBoolean(metadata.properties(), GC_ENABLED, GC_ENABLED_DEFAULT);
-
-    if (gcEnabled) {
-      // delete data files only if we are sure this won't corrupt other tables
-      deleteFiles(io, manifestsToDelete, metadata.specsById());
+    Map<String, Boolean> deletedFiles =
+        new MapMaker().concurrencyLevel(ThreadPools.WORKER_THREAD_POOL_SIZE).weakKeys().makeMap();
+    for (ManifestFile root : roots) {
+      List<String> content = Lists.newArrayList();
+      Consumer<String> collect = path -> collectForDeletion(path, deletedFiles, content);
+      ReachableFileUtil.visitV4Manifest(
+          root,
+          metadata.location(),
+          io,
+          false,
+          leaf -> leaves.putIfAbsent(leaf.path(), leaf),
+          column -> {
+            snapshotMetadata.add(column.location());
+            if (gcEnabled) {
+              ReachableFileUtil.visitManifestColumnLocations(
+                  column, metadata.location(), io, collect);
+            }
+          },
+          gcEnabled ? collect : path -> {});
+      if (!content.isEmpty()) {
+        deleteFiles(io, content, "content");
+      }
     }
 
-    deleteFiles(io, Iterables.transform(manifestsToDelete, ManifestFile::path), "manifest");
-    deleteFiles(io, manifestListsToDelete, "manifest list");
+    LOG.info("{} manifests to delete", leaves.size());
+    if (LOG.isDebugEnabled()) {
+      leaves.keySet().forEach(path -> LOG.debug("Deleting manifest file: {}", path));
+    }
+
+    if (gcEnabled) {
+      deleteContentFiles(io, leaves.values(), metadata, deletedFiles);
+    }
+
+    deleteFiles(io, leaves.keySet(), "manifest");
+    deleteFiles(io, snapshotMetadata, "snapshot metadata");
     deleteFiles(
         io,
-        Iterables.transform(metadata.previousFiles(), TableMetadata.MetadataLogEntry::file),
+        ReachableFileUtil.previousMetadataFileLocations(
+            metadata, io, metadata.formatVersion() >= 4),
         "previous metadata");
     deleteFiles(
-        io, Iterables.transform(metadata.statisticsFiles(), StatisticsFile::path), "statistics");
+        io,
+        Iterables.transform(
+            metadata.statisticsFiles(),
+            file -> ReachableFileUtil.resolveMetadataPath(metadata, file.path())),
+        "statistics");
     deleteFiles(
         io,
-        Iterables.transform(metadata.partitionStatisticsFiles(), PartitionStatisticsFile::path),
+        Iterables.transform(
+            metadata.partitionStatisticsFiles(),
+            file -> ReachableFileUtil.resolveMetadataPath(metadata, file.path())),
         "partition statistics");
     deleteFile(io, metadata.metadataFileLocation(), "metadata");
   }
@@ -163,12 +197,20 @@ public class CatalogUtil {
   }
 
   @SuppressWarnings("DangerousStringInternUsage")
-  private static void deleteFiles(
-      FileIO io, Set<ManifestFile> allManifests, Map<Integer, PartitionSpec> specsById) {
-    // keep track of deleted files in a map that can be cleaned up when memory runs low
-    Map<String, Boolean> deletedFiles =
-        new MapMaker().concurrencyLevel(ThreadPools.WORKER_THREAD_POOL_SIZE).weakKeys().makeMap();
+  private static void collectForDeletion(
+      String location, Map<String, Boolean> deletedFiles, List<String> paths) {
+    // The weak key map compares keys by identity and may release them under memory pressure.
+    String path = location.intern();
+    if (deletedFiles.putIfAbsent(path, true) == null) {
+      paths.add(path);
+    }
+  }
 
+  private static void deleteContentFiles(
+      FileIO io,
+      Iterable<ManifestFile> allManifests,
+      TableMetadata metadata,
+      Map<String, Boolean> deletedFiles) {
     Tasks.foreach(allManifests)
         .noRetry()
         .suppressFailureWhenFinished()
@@ -178,24 +220,26 @@ public class CatalogUtil {
                 LOG.warn("Failed to get deleted files: this may cause orphaned data files", exc))
         .run(
             manifest -> {
-              try (ManifestReader<?> reader = ManifestFiles.open(manifest, io, specsById)) {
-                List<String> pathsToDelete = Lists.newArrayList();
-                for (ManifestEntry<?> entry : reader.entries()) {
-                  // intern the file path because the weak key map uses identity (==) instead of
-                  // equals
-                  String path = entry.file().location().intern();
-                  Boolean alreadyDeleted = deletedFiles.putIfAbsent(path, true);
-                  if (alreadyDeleted == null || !alreadyDeleted) {
-                    pathsToDelete.add(path);
+              List<String> paths = Lists.newArrayList();
+              Consumer<String> collect = path -> collectForDeletion(path, deletedFiles, paths);
+              if (manifest.formatVersion() == ManifestInfo.PRE_V4_FORMAT_VERSION) {
+                try (ManifestReader<?> reader =
+                    ManifestFiles.open(manifest, io, metadata.specsById())) {
+                  for (ManifestEntry<?> entry :
+                      reader.select(ImmutableList.of("file_path")).entries()) {
+                    collect.accept(entry.file().location());
                   }
+                } catch (IOException e) {
+                  throw new RuntimeIOException(
+                      e, "Failed to read manifest file: %s", manifest.path());
                 }
-
-                String type = reader.isDeleteManifestReader() ? "delete" : "data";
-                deleteFiles(io, pathsToDelete, type, false);
-              } catch (IOException e) {
-                throw new RuntimeIOException(
-                    e, "Failed to read manifest file: %s", manifest.path());
+              } else {
+                ReachableFileUtil.visitV4Manifest(
+                    manifest, metadata.location(), io, false, leaf -> {}, column -> {}, collect);
               }
+
+              String type = manifest.content() == ManifestContent.DELETES ? "delete" : "data";
+              deleteFiles(io, paths, type, false);
             });
   }
 

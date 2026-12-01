@@ -39,6 +39,7 @@ import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortField;
 import org.apache.iceberg.SortOrder;
+import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.TableUtil;
 import org.apache.iceberg.Transaction;
@@ -406,12 +407,14 @@ public class SparkCatalog extends BaseCatalog implements SparkSupportsLoadContex
           pickSnapshotId = set;
         } else if ("sort-order".equalsIgnoreCase(set.property())) {
           throw new UnsupportedOperationException(
-              "Cannot specify the 'sort-order' because it's a reserved table "
-                  + "property. Please use the command 'ALTER TABLE ... WRITE ORDERED BY' to specify write sort-orders.");
+              "Cannot specify the 'sort-order' because it's a reserved table property. Please use"
+                  + " the command 'ALTER TABLE ... WRITE ORDERED BY' to specify write"
+                  + " sort-orders.");
         } else if ("identifier-fields".equalsIgnoreCase(set.property())) {
           throw new UnsupportedOperationException(
-              "Cannot specify the 'identifier-fields' because it's a reserved table property. "
-                  + "Please use the command 'ALTER TABLE ... SET IDENTIFIER FIELDS' to specify identifier fields.");
+              "Cannot specify the 'identifier-fields' because it's a reserved table property."
+                  + " Please use the command 'ALTER TABLE ... SET IDENTIFIER FIELDS' to specify"
+                  + " identifier fields.");
         } else {
           propertyChanges.add(set);
         }
@@ -446,8 +449,8 @@ public class SparkCatalog extends BaseCatalog implements SparkSupportsLoadContex
       ValidationException.check(
           PropertyUtil.propertyAsBoolean(table.properties(), GC_ENABLED, GC_ENABLED_DEFAULT),
           "Cannot purge table: GC is disabled (deleting files may corrupt other tables)");
-      String metadataFileLocation =
-          ((HasTableOperations) table).operations().current().metadataFileLocation();
+      TableMetadata metadata = ((HasTableOperations) table).operations().current();
+      String metadataFileLocation = metadata.metadataFileLocation();
 
       if (isRestCatalog && !isPathIdentifier(ident)) {
         if (restCatalogPurge) {
@@ -467,7 +470,11 @@ public class SparkCatalog extends BaseCatalog implements SparkSupportsLoadContex
         boolean metadataFileExists = table.io().newInputFile(metadataFileLocation).exists();
 
         if (metadataFileExists) {
-          SparkActions.get().deleteReachableFiles(metadataFileLocation).io(table.io()).execute();
+          if (metadata.formatVersion() >= 4) {
+            CatalogUtil.dropTableData(table.io(), metadata);
+          } else {
+            SparkActions.get().deleteReachableFiles(metadataFileLocation).io(table.io()).execute();
+          }
         }
       }
 

@@ -21,18 +21,21 @@ package org.apache.iceberg;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.apache.hadoop.fs.Path;
-import org.apache.iceberg.TableMetadata.MetadataLogEntry;
 import org.apache.iceberg.hadoop.Util;
 import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.io.CloseableIterator;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
+import org.apache.iceberg.types.Types;
+import org.apache.iceberg.util.LocationUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -65,42 +68,47 @@ public class ReachableFileUtil {
    * @return locations of JSON metadata files
    */
   public static Set<String> metadataFileLocations(Table table, boolean recursive) {
-    Set<String> metadataFileLocations = Sets.newHashSet();
     TableOperations ops = ((HasTableOperations) table).operations();
-    TableMetadata tableMetadata = ops.current();
-    metadataFileLocations.add(tableMetadata.metadataFileLocation());
-    metadataFileLocations(tableMetadata, metadataFileLocations, ops.io(), recursive);
-    return metadataFileLocations;
+    TableMetadata metadata = ops.current();
+    Set<String> locations = previousMetadataFileLocations(metadata, ops.io(), recursive);
+    locations.add(metadata.metadataFileLocation());
+    return locations;
   }
 
-  private static void metadataFileLocations(
-      TableMetadata metadata, Set<String> metadataFileLocations, FileIO io, boolean recursive) {
-    List<MetadataLogEntry> metadataLogEntries = metadata.previousFiles();
-    if (!metadataLogEntries.isEmpty()) {
-      for (MetadataLogEntry metadataLogEntry : metadataLogEntries) {
-        metadataFileLocations.add(metadataLogEntry.file());
+  static Set<String> previousMetadataFileLocations(
+      TableMetadata metadata, FileIO io, boolean recursive) {
+    Set<String> locations = Sets.newHashSet();
+    TableMetadata current = metadata;
+    while (current != null) {
+      TableMetadata version = current;
+      List<String> previous =
+          Lists.transform(
+              current.previousFiles(), entry -> resolveMetadataPath(version, entry.file()));
+      if (!locations.addAll(previous) || !recursive) {
+        break;
       }
-      if (recursive) {
-        TableMetadata previousMetadata = findFirstExistentPreviousMetadata(metadataLogEntries, io);
-        if (previousMetadata != null) {
-          metadataFileLocations(previousMetadata, metadataFileLocations, io, recursive);
-        }
-      }
+      current = findFirstExistentPreviousMetadata(previous, io);
     }
+    return locations;
   }
 
   private static TableMetadata findFirstExistentPreviousMetadata(
-      List<MetadataLogEntry> metadataLogEntries, FileIO io) {
-    TableMetadata metadata = null;
-    for (MetadataLogEntry metadataLogEntry : metadataLogEntries) {
+      List<String> locations, FileIO io) {
+    for (String location : locations) {
       try {
-        metadata = TableMetadataParser.read(io, metadataLogEntry.file());
-        break;
-      } catch (Exception e) {
-        LOG.error("Failed to load {}", metadataLogEntry, e);
+        return TableMetadataParser.read(io, location);
+      } catch (RuntimeException e) {
+        LOG.error("Failed to load {}", location, e);
       }
     }
-    return metadata;
+
+    return null;
+  }
+
+  static String resolveMetadataPath(TableMetadata metadata, String location) {
+    return metadata.formatVersion() >= 4
+        ? LocationUtil.resolveLocation(metadata.location(), location)
+        : location;
   }
 
   /**
@@ -168,26 +176,54 @@ public class ReachableFileUtil {
       return;
     }
 
+    visitV4Manifest(
+        manifest,
+        table.location(),
+        table.io(),
+        true,
+        leaf -> visitManifestLocations(table, leaf, visitor),
+        column -> {
+          throw new UnsupportedOperationException(
+              "Cannot resolve live content locations for a manifest column file: "
+                  + column.location());
+        },
+        visitor);
+  }
+
+  static void visitV4Manifest(
+      ManifestFile manifest,
+      String tableLocation,
+      FileIO io,
+      boolean liveOnly,
+      Consumer<ManifestFile> leafVisitor,
+      Consumer<ColumnFile> manifestColumnVisitor,
+      Consumer<String> contentVisitor) {
     try (V4ManifestReader reader =
-        V4ManifestReader.builder(manifest, table.io(), table.schema(), table.specs())
-            .tableLocation(table.location())
-            .metricsConfig(MetricsConfig.getDefault())
-            .select(
-                "location",
-                "tracking",
-                "manifest_info",
-                "deletion_vector.location",
-                "column_files.location",
-                "spec_id",
-                "file_size_in_bytes",
-                "key_metadata")
-            .build()) {
-      for (TrackedFile file : reader) {
+            V4ManifestReader.builder(manifest, io, new Schema(), Map.of())
+                .tableLocation(tableLocation)
+                .metricsConfig(MetricsConfig.getDefault())
+                .select(
+                    "location",
+                    "tracking",
+                    "manifest_info",
+                    "deletion_vector.location",
+                    "column_files",
+                    "spec_id",
+                    "file_size_in_bytes",
+                    "key_metadata")
+                .build();
+        CloseableIterator<TrackedFile> entries =
+            liveOnly ? reader.iterator() : reader.allEntries()) {
+      while (entries.hasNext()) {
+        TrackedFile file = entries.next();
         switch (file.contentType()) {
           case DATA -> {
-            visitor.accept(file.location());
+            contentVisitor.accept(file.location());
+            if (file.columnFiles() != null) {
+              file.columnFiles().forEach(column -> contentVisitor.accept(column.location()));
+            }
             if (file.deletionVector() != null) {
-              visitor.accept(file.deletionVector().location());
+              contentVisitor.accept(file.deletionVector().location());
             }
           }
           case DATA_MANIFEST, DELETE_MANIFEST -> {
@@ -195,19 +231,79 @@ public class ReachableFileUtil {
                 manifest instanceof RootManifestFile,
                 "Invalid manifest reference in a leaf manifest: %s",
                 manifest.path());
-            visitManifestLocations(table, TrackedFileAdapters.asManifestFile(file), visitor);
+            if (file.columnFiles() != null) {
+              file.columnFiles().forEach(manifestColumnVisitor);
+            }
+            leafVisitor.accept(TrackedFileAdapters.asManifestFile(file));
           }
           default ->
               throw new IllegalArgumentException("Invalid manifest entry: " + file.contentType());
-        }
-
-        if (file.columnFiles() != null) {
-          file.columnFiles().forEach(columnFile -> visitor.accept(columnFile.location()));
         }
       }
     } catch (IOException e) {
       throw new UncheckedIOException("Failed to close manifest: " + manifest.path(), e);
     }
+  }
+
+  static void visitManifestColumnLocations(
+      ColumnFile column, String tableLocation, FileIO io, Consumer<String> visitor) {
+    Schema schema = manifestColumnLocationProjection(column);
+    if (schema.columns().isEmpty()) {
+      return;
+    }
+
+    Preconditions.checkArgument(
+        column.keyMetadata() == null,
+        "Cannot read encrypted manifest column file: %s",
+        column.location());
+    try (CloseableIterable<TrackedFile> entries =
+        InternalData.read(
+                column.fileFormat(), io.newInputFile(column.location(), column.fileSizeInBytes()))
+            .project(schema)
+            .setRootType(TrackedFileStruct.class)
+            .setCustomType(TrackedFile.DELETION_VECTOR.fieldId(), DeletionVectorStruct.class)
+            .setCustomType(
+                TrackedFile.COLUMN_FILES.type().asListType().elementId(), ColumnFileStruct.class)
+            .reuseContainers()
+            .build()) {
+      for (TrackedFile entry : entries) {
+        if (entry.location() != null) {
+          visitor.accept(LocationUtil.resolveLocation(tableLocation, entry.location()));
+        }
+        if (entry.deletionVector() != null) {
+          visitor.accept(
+              LocationUtil.resolveLocation(tableLocation, entry.deletionVector().location()));
+        }
+        if (entry.columnFiles() != null) {
+          entry
+              .columnFiles()
+              .forEach(
+                  file ->
+                      visitor.accept(LocationUtil.resolveLocation(tableLocation, file.location())));
+        }
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException(
+          "Failed to close manifest column file: " + column.location(), e);
+    }
+  }
+
+  private static Schema manifestColumnLocationProjection(ColumnFile column) {
+    List<String> projection = Lists.newArrayList();
+    Set<Integer> ids = column.fieldIds();
+    if (ids.contains(TrackedFile.LOCATION.fieldId())) {
+      projection.add("location");
+    }
+    if (ids.contains(TrackedFile.DELETION_VECTOR.fieldId())
+        || ids.contains(DeletionVector.LOCATION.fieldId())) {
+      projection.add("deletion_vector.location");
+    }
+    if (ids.contains(TrackedFile.COLUMN_FILES.fieldId())
+        || ids.contains(TrackedFile.COLUMN_FILES.type().asListType().elementId())
+        || ids.contains(ColumnFile.LOCATION.fieldId())) {
+      projection.add("column_files.location");
+    }
+    return TrackedFile.readSchema(Types.StructType.of(), Types.StructType.of()).select(projection);
   }
 
   /**
