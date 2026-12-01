@@ -1283,6 +1283,68 @@ public class TestTableMetadata {
   }
 
   @Test
+  void upgradesIdentifierFieldsToAnUnenforcedPrimaryKey() {
+    Schema keyedSchema = new Schema(TEST_SCHEMA.columns(), Set.of(1, 2));
+    TableMetadata original =
+        TableMetadata.newTableMetadata(
+            keyedSchema,
+            PartitionSpec.unpartitioned(),
+            SortOrder.unsorted(),
+            TEST_LOCATION,
+            Map.of(),
+            3);
+    TableMetadata upgraded = original.upgradeToFormatVersion(4);
+
+    assertThat(upgraded.constraints())
+        .singleElement()
+        .isInstanceOfSatisfying(
+            PrimaryKeyConstraint.class,
+            pk -> {
+              assertThat(pk.fieldIds()).containsExactly(1, 2);
+              assertThat(pk.id()).isEqualTo(upgraded.lastConstraintId());
+              assertThat(pk.enforced()).isFalse();
+            });
+    assertThat(TableMetadataParser.toJson(upgraded)).doesNotContain("identifier-field-ids");
+    assertThat(original.schema().identifierFieldIds()).containsExactlyInAnyOrder(1, 2);
+  }
+
+  @Test
+  void evaluatesWriteCapabilitiesAgainstRefreshedConstraints() throws IOException {
+    TestTables.TestTable table =
+        TestTables.create(
+            temp.toFile(), "constraint_retry", TEST_SCHEMA, PartitionSpec.unpartitioned(), 4);
+    AppendFiles pending = table.newAppend();
+    TableMetadata base = table.ops().current();
+    ObjectNode json = (ObjectNode) JsonUtil.mapper().readTree(TableMetadataParser.toJson(base));
+    json.put(TableMetadataParser.LAST_CONSTRAINT_ID, 2);
+    json.putArray(TableMetadataParser.CONSTRAINTS)
+        .add(JsonUtil.mapper().readTree(CHECK_CONSTRAINT));
+    table.ops().commit(base, TableMetadataParser.fromJson(json));
+
+    assertThatThrownBy(pending::commit)
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("Cannot verify enforced constraint chk_y");
+    assertThat(table.currentSnapshot()).isNull();
+  }
+
+  @Test
+  void marksUncheckedPrimaryKeyUnvalidatedWhenAppending() {
+    TestTables.TestTable table =
+        TestTables.create(
+            temp.toFile(),
+            "unchecked_key",
+            new Schema(TEST_SCHEMA.columns(), Set.of(1)),
+            PartitionSpec.unpartitioned(),
+            3);
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newAppend().commit();
+
+    assertThat(table.currentSnapshot().constraintStatuses())
+        .containsExactlyEntriesOf(
+            Map.of(table.constraints().get(0).id(), ConstraintStatus.UNVALIDATED));
+  }
+
+  @Test
   public void testConstraintsRoundTrip() throws IOException {
     TableMetadata metadata =
         TableMetadataParser.fromJson(

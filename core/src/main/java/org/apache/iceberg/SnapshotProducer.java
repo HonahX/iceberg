@@ -369,6 +369,7 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
 
     long sequenceNumber = base.nextSequenceNumber();
 
+    Map<Integer, ConstraintStatus> constraintStatuses = newConstraintStatuses(parentSnapshot);
     runValidations(parentSnapshot);
 
     NewSnapshotMetadata result;
@@ -417,7 +418,33 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
         result.rootManifestLocation(),
         nextRowId,
         assignedRows,
-        manifestListEncryptionKeys != null ? manifestListEncryptionKeys.fileKey().keyId() : null);
+        manifestListEncryptionKeys != null ? manifestListEncryptionKeys.fileKey().keyId() : null,
+        constraintStatuses);
+  }
+
+  private Map<Integer, ConstraintStatus> newConstraintStatuses(Snapshot parent) {
+    if (base.constraints().isEmpty()) {
+      return ImmutableMap.of();
+    }
+
+    boolean preservesRows =
+        DataOperations.DELETE.equals(operation()) || DataOperations.REPLACE.equals(operation());
+    ImmutableMap.Builder<Integer, ConstraintStatus> statuses = ImmutableMap.builder();
+    for (Constraint constraint : base.constraints()) {
+      ValidationException.check(
+          preservesRows || !constraint.enforced(),
+          "Cannot verify enforced constraint %s for %s",
+          constraint.name(),
+          operation());
+      ConstraintStatus previous =
+          parent != null ? parent.constraintStatuses().get(constraint.id()) : null;
+      boolean valid = previous == ConstraintStatus.VALID || previous == ConstraintStatus.VALIDATED;
+      statuses.put(
+          constraint.id(),
+          preservesRows && valid ? ConstraintStatus.VALID : ConstraintStatus.UNVALIDATED);
+    }
+
+    return statuses.buildOrThrow();
   }
 
   private void runValidations(Snapshot parentSnapshot) {

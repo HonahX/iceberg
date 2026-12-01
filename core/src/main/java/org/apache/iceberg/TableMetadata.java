@@ -1141,10 +1141,40 @@ public class TableMetadata implements Serializable {
         return this;
       }
 
+      if (newFormatVersion >= MIN_FORMAT_VERSION_CONSTRAINTS) {
+        upgradeIdentifierFields();
+      }
+
       this.formatVersion = newFormatVersion;
       changes.add(new MetadataUpdate.UpgradeFormatVersion(newFormatVersion));
 
       return this;
+    }
+
+    private void upgradeIdentifierFields() {
+      Schema current = schemasById.get(currentSchemaId);
+      if (current != null && !current.identifierFieldIds().isEmpty()) {
+        List<Integer> ids = current.identifierFieldIds().stream().sorted().toList();
+        if (ids.stream().allMatch(id -> eligiblePrimaryKeyField(current, id))) {
+          constraints.add(
+              BaseConstraint.primaryKey(
+                  ++lastConstraintId, "primary_key", false, System.currentTimeMillis(), ids));
+        }
+      }
+
+      schemas.replaceAll(
+          schema ->
+              schema.identifierFieldIds().isEmpty()
+                  ? schema
+                  : new Schema(schema.schemaId(), schema.columns()));
+      schemas.forEach(schema -> schemasById.put(schema.schemaId(), schema));
+    }
+
+    private static boolean eligiblePrimaryKeyField(Schema schema, int id) {
+      return switch (schema.findType(id).typeId()) {
+        case GEOMETRY, GEOGRAPHY, UNKNOWN, FILE -> false;
+        default -> true;
+      };
     }
 
     public Builder setCurrentSchema(Schema newSchema, int newLastColumnId) {
@@ -1689,6 +1719,10 @@ public class TableMetadata implements Serializable {
           newLastColumnId,
           lastColumnId);
 
+      Preconditions.checkArgument(
+          formatVersion < MIN_FORMAT_VERSION_CONSTRAINTS || schema.identifierFieldIds().isEmpty(),
+          "Cannot set identifier fields in format v%s: use a primary-key constraint",
+          formatVersion);
       Schema.checkCompatibility(schema, formatVersion);
 
       int newSchemaId = reuseOrCreateNewSchemaId(schema);
