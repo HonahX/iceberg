@@ -20,10 +20,12 @@ package org.apache.iceberg;
 
 import static org.apache.iceberg.types.Types.NestedField.required;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -33,8 +35,11 @@ import org.apache.iceberg.encryption.EncryptionUtil;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.OutputFileFactory;
+import org.apache.iceberg.mumbling.MumblingBitmaps;
+import org.apache.iceberg.mumbling.MutableBitmap;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Maps;
+import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,6 +69,37 @@ class TestV4ManifestTree {
   @AfterEach
   void closeCatalog() throws IOException {
     catalog.close();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void preservesColumnFilesInExternalLeaves(boolean fast) throws IOException {
+    TableOperations ops = ((HasTableOperations) table).operations();
+    String location = ops.metadataFileLocation("with-columns.parquet");
+    V4ManifestWriter writer =
+        V4ManifestWriter.createLeaf(
+            EncryptionUtil.plainAsEncryptedOutput(table.io().newOutputFile(location)),
+                table.specs(),
+            StatsUtil.statsWriteSchema(table.schema(), MetricsConfig.forTable(table)), Map.of(),
+            table.schema().schemaId(), null);
+    DataFile data = file("base");
+    String column = table.location() + "/data/column.parquet";
+    try (writer) {
+      writer.append(
+          V4TestHelpers.dataFileWithColumnFiles(
+              data.location(), List.of(V4TestHelpers.columnFile(column, Set.of(1)))));
+    }
+
+    AppendFiles append = fast ? table.newFastAppend() : table.newAppend();
+    append
+        .appendManifest(TrackedFileAdapters.asManifestFile(writer.toTrackedManifest(location)))
+        .commit();
+
+    Snapshot snapshot = table.currentSnapshot();
+    assertThat(snapshot.summary()).containsEntry(SnapshotSummary.ADDED_FILES_PROP, "1");
+    Set<String> liveFiles = Sets.newHashSet();
+    ReachableFileUtil.visitContentFileLocations(table, snapshot, liveFiles::add);
+    assertThat(liveFiles).containsExactlyInAnyOrder(data.location(), column);
   }
 
   @ParameterizedTest
@@ -196,6 +232,97 @@ class TestV4ManifestTree {
     assertThat(files(table.newScan().useSnapshot(original.snapshotId())))
         .containsKeys(removed.location(), replaced.location());
     assertThat(table.io().newInputFile(first.path()).exists()).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void appendsMixedSpecLeafWithAnInheritedVector(boolean fast) throws IOException {
+    DataFile unpartitioned = file("old-spec");
+    table.updateSpec().addField("id").commit();
+    DataFile partitioned =
+        DataFiles.builder(table.spec())
+            .withPartitionPath("id=12")
+            .withPath("s3://warehouse/t/data/current-spec.parquet")
+            .withFileSizeInBytes(80)
+            .withRecordCount(5)
+            .build();
+    DeleteFile vector = writeDV(partitioned);
+    ManifestFile external = leaf(vector, unpartitioned, partitioned);
+    AppendFiles append = fast ? table.newFastAppend() : table.newAppend();
+    append.appendManifest(external).commit();
+
+    Snapshot snapshot = table.currentSnapshot();
+    assertThat(snapshot.addedRows()).isEqualTo(7);
+    assertThat(snapshot.summary())
+        .containsEntry(SnapshotSummary.ADDED_FILES_PROP, "2")
+        .containsEntry(SnapshotSummary.ADDED_DVS_PROP, "1")
+        .containsEntry(SnapshotSummary.TOTAL_POS_DELETES_PROP, "1");
+    assertThat(leafReference(external).specId()).isNull();
+    Map<String, DataFile> current = files(table.newScan());
+    assertThat(current.get(unpartitioned.location()).specId()).isEqualTo(unpartitioned.specId());
+    DataFile withVector = current.get(partitioned.location());
+    assertThat(withVector.specId()).isEqualTo(partitioned.specId());
+    assertThat(withVector.partition().get(0, Integer.class)).isEqualTo(12);
+    assertThat(withVector.firstRowId()).isEqualTo(unpartitioned.recordCount());
+    assertThat(withVector.fileSequenceNumber()).isEqualTo(snapshot.sequenceNumber());
+    assertThat(withVector.deletionVector().location()).isEqualTo(vector.location());
+    assertThat(withVector.deletionVector().offset()).isEqualTo(vector.contentOffset());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void rejectsMaskedAndCommittedLeavesWithoutTakingOwnership(boolean fast) throws IOException {
+    ManifestFile external = leaf(null, file("first"));
+    TrackedFile descriptor = TrackedFileAdapters.asTrackedFile(external);
+    MutableBitmap mask = MumblingBitmaps.newMutableBitmap();
+    mask.set(0);
+    ManifestFile masked =
+        TrackedFileAdapters.asManifestFile(
+            new Delegates.DelegatingTrackedFile(descriptor) {
+              @Override
+              public ManifestInfo manifestInfo() {
+                return ManifestInfoStruct.withDeletionVector(descriptor.manifestInfo(), mask);
+              }
+            });
+
+    AppendFiles append = fast ? table.newFastAppend() : table.newAppend();
+    assertThatThrownBy(() -> append.appendManifest(masked))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("non-added entries");
+    assertThat(table.currentSnapshot()).isNull();
+    assertThat(table.io().newInputFile(external.path()).exists()).isTrue();
+    append.appendManifest(external).commit();
+    ManifestFile assigned = TrackedFileAdapters.asManifestFile(leafReference(external));
+    AppendFiles next = fast ? table.newFastAppend() : table.newAppend();
+    assertThatThrownBy(() -> next.appendManifest(assigned))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("assigned during commit");
+    assertThat(files(table.newScan())).hasSize(1);
+    assertThat(table.io().newInputFile(external.path()).exists()).isTrue();
+  }
+
+  @Test
+  void rejectsAStoredSnapshotIdEvenWhenTheDescriptorIsUnassigned() throws IOException {
+    DataFile file = file("first");
+    String location =
+        ((HasTableOperations) table).operations().metadataFileLocation("assigned-entry.parquet");
+    V4ManifestWriter writer =
+        V4ManifestWriter.createLeaf(
+            EncryptionUtil.plainAsEncryptedOutput(table.io().newOutputFile(location)),
+            table.specs(),
+            StatsUtil.statsWriteSchema(table.schema(), MetricsConfig.forTable(table)),
+            Map.of(),
+            table.schema().schemaId(),
+            12L);
+    try (writer) {
+      writer.append(TrackedFileAdapters.asTrackedFile(file, table.schema()));
+    }
+    ManifestFile manifest = TrackedFileAdapters.asManifestFile(writer.toTrackedManifest(location));
+    assertThatThrownBy(() -> table.newFastAppend().appendManifest(manifest))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("non-additive entry");
+    assertThat(table.currentSnapshot()).isNull();
+    assertThat(table.io().newInputFile(location).exists()).isTrue();
   }
 
   private TrackedFile leafReference(ManifestFile manifest) throws IOException {
