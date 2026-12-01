@@ -1073,6 +1073,9 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
     validateDeleteFilesForVersion(base.formatVersion());
 
     RootManifestProducer producer = newRootManifestProducer();
+    if (DataOperations.APPEND.equals(operation())) {
+      producer.mergeSmallManifests();
+    }
     for (DataFile file : Iterables.concat(newDataFilesBySpec.values())) {
       producer.appendFile(file);
     }
