@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.apache.iceberg.encryption.EncryptedOutputFile;
@@ -58,6 +59,7 @@ import org.apache.iceberg.util.CharSequenceSet;
 import org.apache.iceberg.util.ContentFileUtil;
 import org.apache.iceberg.util.DataFileSet;
 import org.apache.iceberg.util.DeleteFileSet;
+import org.apache.iceberg.util.Exceptions;
 import org.apache.iceberg.util.Pair;
 import org.apache.iceberg.util.PartitionSet;
 import org.apache.iceberg.util.SnapshotUtil;
@@ -104,8 +106,7 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
   private final SnapshotSummary.Builder appendedManifestsSummary = SnapshotSummary.builder();
   private Expression deleteExpression = Expressions.alwaysFalse();
 
-  // reused v4 producer
-  private RootManifestProducer rootManifestProducer;
+  private final Map<String, String> mergedDVByRoot = Maps.newHashMap();
 
   // cache new data manifests after writing
   private final List<ManifestFile> cachedNewDataManifests = Lists.newLinkedList();
@@ -160,7 +161,8 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
         !specIds.isEmpty(), "Cannot determine partition specs: no data files have been added");
     Preconditions.checkState(
         specIds.size() == 1,
-        "Cannot return a single partition spec: data files with different partition specs have been added");
+        "Cannot return a single partition spec: data files with different partition specs have been"
+            + " added");
     return spec(Iterables.getOnlyElement(specIds));
   }
 
@@ -1105,36 +1107,63 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       TableMetadata base, Snapshot parent, long sequenceNumber) {
     validateDeleteFilesForVersion(base.formatVersion());
 
-    if (addsDeleteFiles()) {
-      throw new UnsupportedOperationException("Cannot add new delete files in v4");
-    } else if (filterManager.containsDeletes()) {
-      throw new UnsupportedOperationException("Cannot remove data files in v4");
-    } else if (deleteFilterManager.containsDeletes()) {
-      throw new UnsupportedOperationException("Cannot remove delete files in v4");
-    } else if (!appendManifests.isEmpty()) {
-      throw new UnsupportedOperationException("Cannot append manifest files in v4");
+    RootManifestProducer producer = new RootManifestProducer(ops(), snapshotId());
+    for (DataFile file : Iterables.concat(newDataFilesBySpec.values())) {
+      producer.appendFile(file);
     }
-
-    if (rootManifestProducer == null || hasNewDataFiles) {
-      this.rootManifestProducer = new RootManifestProducer(ops(), snapshotId());
-      for (DataFile file : Iterables.concat(newDataFilesBySpec.values())) {
-        rootManifestProducer.appendFile(file);
-      }
-
-      this.hasNewDataFiles = false;
+    for (ManifestFile manifest : Iterables.concat(appendManifests, rewrittenAppendManifests)) {
+      producer.appendManifest(manifest);
     }
-
-    TrackedFile result = rootManifestProducer.apply(base, parent, sequenceNumber);
 
     summaryBuilder.clear();
     summaryBuilder.merge(addedDataFilesSummary);
+    summaryBuilder.merge(appendedManifestsSummary);
+
+    boolean mergeRequired = dvsByReferencedFile.values().stream().anyMatch(dvs -> dvs.size() > 1);
+    String mergedDVLocation =
+        mergeRequired
+            ? ops()
+                .locationProvider()
+                .newDataLocation(FileFormat.PUFFIN.addExtension("merged-dvs-" + UUID.randomUUID()))
+            : null;
+    TrackedFile result;
+    try {
+      RootManifestChanges changes = null;
+      if (deletesDataFiles() || deletesDeleteFiles() || addsDeleteFiles()) {
+        List<DeleteFile> dvs =
+            mergeRequired
+                ? mergeDVs(mergedDVLocation)
+                : ImmutableList.copyOf(Iterables.concat(dvsByReferencedFile.values()));
+        changes =
+            new RootManifestChanges(
+                base,
+                ops().io(),
+                SnapshotUtil.schemaFor(base, targetBranch()),
+                filterManager,
+                deleteFilterManager,
+                dvs,
+                summaryBuilder);
+      }
+
+      result =
+          producer.apply(base, parent, sequenceNumber, newDataFilesDataSequenceNumber, changes);
+    } catch (RuntimeException e) {
+      if (mergeRequired) {
+        Exceptions.suppressAndThrow(e, () -> deleteFile(mergedDVLocation));
+      }
+      throw e;
+    }
+
+    if (mergeRequired) {
+      mergedDVByRoot.put(result.location(), mergedDVLocation);
+    }
 
     return new NewSnapshotMetadata(
         null,
         result.location(),
         result.fileSizeInBytes(),
-        rootManifestProducer.assignedRowIds(),
-        rootManifestProducer.manifestLocations());
+        producer.assignedRowIds(),
+        producer.manifestLocations());
   }
 
   @Override
@@ -1232,7 +1261,31 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
   }
 
   @Override
+  protected void cleanAll() {
+    mergedDVByRoot.values().forEach(this::deleteFile);
+    mergedDVByRoot.clear();
+    super.cleanAll();
+  }
+
+  @Override
   protected void cleanUncommitted(Set<String> committed) {
+    if (!mergedDVByRoot.isEmpty()) {
+      Snapshot saved = ops().current().snapshot(snapshotId());
+      if (saved != null) {
+        mergedDVByRoot
+            .entrySet()
+            .removeIf(
+                entry -> {
+                  if (entry.getKey().equals(saved.rootManifestLocation())) {
+                    return false;
+                  }
+
+                  deleteFile(entry.getValue());
+                  return true;
+                });
+      }
+    }
+
     mergeManager.cleanUncommitted(committed);
     filterManager.cleanUncommitted(committed);
     deleteMergeManager.cleanUncommitted(committed);
@@ -1330,6 +1383,17 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
   }
 
   private List<DeleteFile> mergeDVs() {
+    String dvOutputLocation =
+        ops()
+            .locationProvider()
+            .newDataLocation(
+                FileFormat.PUFFIN.addExtension(
+                    String.format(
+                        "merged-dvs-%s-%s", snapshotId(), dvMergeAttempt.incrementAndGet())));
+    return mergeDVs(dvOutputLocation);
+  }
+
+  private List<DeleteFile> mergeDVs(String dvOutputLocation) {
     for (Map.Entry<String, List<DeleteFile>> entry : dvsByReferencedFile.entrySet()) {
       if (entry.getValue().size() > 1) {
         LOG.warn(
@@ -1341,14 +1405,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
     }
 
     FileIO fileIO = EncryptingFileIO.combine(ops().io(), ops().encryption());
-
-    String dvOutputLocation =
-        ops()
-            .locationProvider()
-            .newDataLocation(
-                FileFormat.PUFFIN.addExtension(
-                    String.format(
-                        "merged-dvs-%s-%s", snapshotId(), dvMergeAttempt.incrementAndGet())));
 
     return DVUtil.mergeAndWriteDVsIfRequired(
         dvsByReferencedFile,

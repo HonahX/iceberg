@@ -257,6 +257,7 @@ public class RewriteTablePathUtil {
               snapshot.schemaId(),
               manifestList == null ? null : newPath(manifestList, sourcePrefix, targetPrefix),
               rootManifest == null ? null : newPath(rootManifest, sourcePrefix, targetPrefix),
+              snapshot.rootSizeInBytes(),
               snapshot.firstRowId(),
               snapshot.addedRows(),
               snapshot.keyId(),

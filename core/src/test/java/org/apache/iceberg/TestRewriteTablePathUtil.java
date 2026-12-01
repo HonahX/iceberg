@@ -393,9 +393,11 @@ public class TestRewriteTablePathUtil extends TestBase {
             metadata.currentSchemaId(),
             null /* manifestList */,
             sourceRootManifest,
+            128L /* rootSizeInBytes */,
             null /* firstRowId */,
             null /* addedRows */,
-            null /* keyId */);
+            null /* keyId */,
+            null /* constraintStatuses */);
     TableMetadata withRootManifest =
         TableMetadata.buildFrom(metadata).addSnapshot(snapshot).build();
 
@@ -404,6 +406,7 @@ public class TestRewriteTablePathUtil extends TestBase {
 
     assertThat(replaced.snapshot(snapshot.snapshotId()).rootManifestLocation())
         .isEqualTo(targetRootManifest);
+    assertThat(replaced.snapshot(snapshot.snapshotId()).rootSizeInBytes()).isEqualTo(128L);
   }
 
   @Test

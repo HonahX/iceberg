@@ -28,12 +28,13 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.iceberg.encryption.EncryptedOutputFile;
 import org.apache.iceberg.io.FileIO;
-import org.apache.iceberg.io.OutputFile;
+import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableSet;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.types.Types;
+import org.apache.iceberg.util.Exceptions;
 
 /** Responsible for producing v4 root manifest files for a commit. */
 class RootManifestProducer {
@@ -42,6 +43,8 @@ class RootManifestProducer {
   private final long snapshotId;
   private final Map<String, String> writerProperties = Map.of();
   private final List<TrackedFile> appendedDataFiles = Lists.newArrayList();
+
+  private final List<TrackedFile> appendedManifests = Lists.newArrayList();
 
   // internal state
   private final String commitUUID = UUID.randomUUID().toString();
@@ -61,44 +64,108 @@ class RootManifestProducer {
     appendedDataFiles.add(TrackedFileAdapters.asTrackedFile(dataFile, ops.current().schema()));
   }
 
+  void appendManifest(ManifestFile manifest) {
+    Preconditions.checkArgument(
+        manifest.formatVersion() == 4 && manifest.content() == ManifestContent.DATA,
+        "Cannot append a non-v4 data manifest: %s",
+        manifest.path());
+    Preconditions.checkArgument(
+        manifest.snapshotId() == null
+            && manifest.firstRowId() == null
+            && manifest.sequenceNumber() == ManifestWriter.UNASSIGNED_SEQ,
+        "Cannot append a manifest with assigned tracking: %s",
+        manifest.path());
+    Preconditions.checkArgument(
+        manifest.existingFilesCount() == 0
+            && manifest.deletedFilesCount() == 0
+            && manifest.modifiedFilesCount() == 0
+            && manifest.replacedFilesCount() == 0
+            && manifest.manifestDeletionVector() == null,
+        "Cannot append a manifest with non-added entries: %s",
+        manifest.path());
+    appendedManifests.add(TrackedFileAdapters.asTrackedFile(manifest));
+  }
+
   TrackedFile apply(TableMetadata base, Snapshot parent, long attemptSequenceNumber) {
+    return apply(base, parent, attemptSequenceNumber, null, null);
+  }
+
+  TrackedFile apply(
+      TableMetadata base,
+      Snapshot parent,
+      long attemptSequenceNumber,
+      Long dataSequenceNumber,
+      RootManifestChanges changes) {
     RootMetadata root = RootMetadata.fromSnapshot(base, parent, io);
-
     manifestLocations.clear();
-    V4ManifestWriter rootWriter = newRootWriter(base, attemptSequenceNumber, base.nextRowId());
-    try (rootWriter) {
-      for (TrackedFile added : appendedDataFiles) {
-        rootWriter.append(added);
+    String rootLocation = newRootLocation();
+    EncryptedOutputFile output = ops.encryption().encrypt(io.newOutputFile(rootLocation));
+
+    Preconditions.checkArgument(
+        output.keyMetadata().buffer() == null, "Encrypted v4 root manifests are not supported");
+    try {
+      V4ManifestWriter writer =
+          newRootWriter(output, base, attemptSequenceNumber, base.nextRowId());
+      try (writer) {
+        for (TrackedFile added : appendedDataFiles) {
+          TrackedFile file = changes == null ? added : changes.prepareAdded(added);
+          if (dataSequenceNumber == null) {
+            writer.append(file);
+          } else {
+            writer.appendAtSeq(file, dataSequenceNumber);
+          }
+        }
+
+        for (TrackedFile manifest : appendedManifests) {
+          writer.append(manifest);
+          manifestLocations.add(manifest.location());
+        }
+
+        if (root != null) {
+          writeExisting(writer, root, changes);
+        }
+
+        if (changes != null) {
+          changes.validate();
+        }
+      } catch (IOException e) {
+        throw new UncheckedIOException("Failed to write root manifest", e);
       }
 
-      if (root != null) {
-        for (TrackedFile file : root.dataFiles()) {
-          if (file.tracking().isLive()) {
-            rootWriter.existing(file);
-          }
-        }
+      this.assignedRowIds = writer.assignedRowIds();
+      return writer.toTrackedManifest(rootLocation);
+    } catch (RuntimeException e) {
+      throw Exceptions.suppressExceptions(e, () -> io.deleteFile(rootLocation));
+    }
+  }
 
-        for (TrackedFile dataManifest : root.dataManifests()) {
-          if (dataManifest.tracking().isLive()) {
-            rootWriter.existing(dataManifest);
-            manifestLocations.add(dataManifest.location());
-          }
-        }
-
-        for (TrackedFile deleteManifest : root.deleteManifests()) {
-          if (deleteManifest.tracking().isLive()) {
-            rootWriter.existing(deleteManifest);
-            manifestLocations.add(deleteManifest.location());
-          }
-        }
+  private void writeExisting(
+      V4ManifestWriter writer, RootMetadata root, RootManifestChanges changes) throws IOException {
+    for (TrackedFile file : root.dataFiles()) {
+      if (changes == null) {
+        writer.existing(file);
+      } else {
+        changes.writeData(writer, file);
       }
-    } catch (IOException e) {
-      throw new UncheckedIOException("Failed to write root manifest", e);
     }
 
-    this.assignedRowIds = rootWriter.assignedRowIds();
+    for (TrackedFile manifest : root.dataManifests()) {
+      if (changes == null) {
+        writer.existing(manifest);
+      } else {
+        changes.writeDataManifest(writer, manifest);
+      }
+      manifestLocations.add(manifest.location());
+    }
 
-    return rootWriter.toTrackedManifest();
+    for (TrackedFile manifest : root.deleteManifests()) {
+      if (changes == null) {
+        writer.existing(manifest);
+      } else {
+        changes.writeDeleteManifest(writer, manifest);
+      }
+      manifestLocations.add(manifest.location());
+    }
   }
 
   long assignedRowIds() {
@@ -109,22 +176,20 @@ class RootManifestProducer {
     return ImmutableSet.copyOf(manifestLocations);
   }
 
-  private EncryptedOutputFile newRootOutputFile() {
+  private String newRootLocation() {
     String filename =
         String.format(
             Locale.ROOT, "root-%d-%d-%s", snapshotId, attempt.incrementAndGet(), commitUUID);
-    String rootManifestLocation =
-        ops.metadataFileLocation(FileFormat.PARQUET.addExtension(filename));
-    OutputFile rawOutputFile = ops.io().newOutputFile(rootManifestLocation);
-    return ops.encryption().encrypt(rawOutputFile);
+    return ops.metadataFileLocation(FileFormat.PARQUET.addExtension(filename));
   }
 
-  private V4ManifestWriter newRootWriter(TableMetadata base, long sequenceNumber, long firstRowId) {
+  private V4ManifestWriter newRootWriter(
+      EncryptedOutputFile output, TableMetadata base, long sequenceNumber, long firstRowId) {
     // always use the latest stats type to prevent dropping stats from new files in the root
     Types.StructType statsType =
         StatsUtil.statsWriteSchema(base.schema(), MetricsConfig.forTable(base));
     return V4ManifestWriter.createRoot(
-        newRootOutputFile(),
+        output,
         base.specsById(),
         statsType,
         writerProperties,

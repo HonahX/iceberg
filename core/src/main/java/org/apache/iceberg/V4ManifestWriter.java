@@ -27,6 +27,8 @@ import org.apache.iceberg.encryption.EncryptionKeyMetadata;
 import org.apache.iceberg.encryption.NativeEncryptionOutputFile;
 import org.apache.iceberg.io.FileAppender;
 import org.apache.iceberg.io.OutputFile;
+import org.apache.iceberg.mumbling.MumblingBitmaps;
+import org.apache.iceberg.mumbling.MutableBitmap;
 import org.apache.iceberg.relocated.com.google.common.annotations.VisibleForTesting;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.types.Types;
@@ -195,6 +197,40 @@ abstract class V4ManifestWriter implements Closeable {
     write(withNewDV, modified.build());
   }
 
+  void maskEntries(TrackedFile manifest, ManifestBitmap deleted, ManifestBitmap replaced) {
+    TrackingBuilder tracking = TrackingBuilder.from(manifest.tracking(), snapshotId);
+    MutableBitmap mask = MumblingBitmaps.newMutableBitmap();
+    ManifestInfo info = manifest.manifestInfo();
+    if (info.manifestDeletionVector() != null) {
+      mask.merge(info.manifestDeletionVector());
+    }
+
+    if (deleted.cardinality() > 0) {
+      mask.merge(deleted);
+      tracking.deletedPositions(deleted.buffer());
+    }
+
+    if (replaced.cardinality() > 0) {
+      mask.merge(replaced);
+      tracking.replacedPositions(replaced.buffer());
+    }
+
+    ManifestInfo updated = ManifestInfoStruct.withDeletionVector(info, mask);
+    write(
+        new Delegates.DelegatingTrackedFile(manifest) {
+          @Override
+          public ManifestInfo manifestInfo() {
+            return updated;
+          }
+
+          @Override
+          public boolean tightStats() {
+            return false;
+          }
+        },
+        tracking.build());
+  }
+
   public void existing(TrackedFile file) {
     Preconditions.checkArgument(
         file.contentType() == FileContent.DATA
@@ -295,11 +331,15 @@ abstract class V4ManifestWriter implements Closeable {
   }
 
   public TrackedFile toTrackedManifest() {
+    return toTrackedManifest(output.location());
+  }
+
+  TrackedFile toTrackedManifest(String location) {
     Preconditions.checkState(closed, "Cannot build TrackedFile, writer is not closed");
     return new TrackedFileStruct(
         null, // no tracking metadata
         FileContent.DATA_MANIFEST,
-        output.location(),
+        location,
         FileFormat.PARQUET,
         recordCount,
         writer.length(),

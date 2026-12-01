@@ -273,6 +273,23 @@ class ManifestInfoStruct extends SupportsIndexProjection implements ManifestInfo
     }
   }
 
+  static ManifestInfo withDeletionVector(ManifestInfo info, ManifestBitmap dv) {
+    return new ManifestInfoStruct(
+        info.addedFilesCount(),
+        info.existingFilesCount(),
+        info.deletedFilesCount(),
+        info.replacedFilesCount(),
+        info.modifiedFilesCount(),
+        info.addedRowsCount(),
+        info.existingRowsCount(),
+        info.deletedRowsCount(),
+        info.replacedRowsCount(),
+        info.modifiedRowsCount(),
+        info.minSequenceNumber(),
+        dv,
+        info.formatVersion());
+  }
+
   static Builder builder() {
     return new Builder();
   }

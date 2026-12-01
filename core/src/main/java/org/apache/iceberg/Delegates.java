@@ -32,6 +32,17 @@ class Delegates {
       public DeletionVector deletionVector() {
         return dv;
       }
+
+      @Override
+      public boolean tightStats() {
+        return false;
+      }
+
+      @Override
+      public ContentStats contentStats() {
+        // Bounds computed over previously live rows may exclude rows restored by a DV change.
+        return file.deletionVector() == null ? file.contentStats() : null;
+      }
     };
   }
 

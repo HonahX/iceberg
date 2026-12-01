@@ -182,6 +182,15 @@ public interface Snapshot extends Serializable {
   }
 
   /**
+   * Returns the size of the root manifest, or null if the snapshot has no recorded root size.
+   *
+   * @return the root manifest size in bytes, or null if unavailable
+   */
+  default Long rootSizeInBytes() {
+    return null;
+  }
+
+  /**
    * Return the id of the schema used when this snapshot was created, or null if this information is
    * not available.
    *
