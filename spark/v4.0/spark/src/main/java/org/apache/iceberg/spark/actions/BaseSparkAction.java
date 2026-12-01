@@ -219,6 +219,16 @@ abstract class BaseSparkAction<ThisT> {
             FileInfo.ENCODER);
   }
 
+  protected Dataset<FileInfo> reachableManifestAndContentDS(Table table) {
+    for (Snapshot snapshot : table.snapshots()) {
+      if (snapshot.rootManifestLocation() != null) {
+        return snapshotFileDS(table, null, false);
+      }
+    }
+
+    return contentFileDS(table).union(manifestDS(table));
+  }
+
   protected Dataset<FileInfo> contentFileDS(Table table) {
     return contentFileDS(table, null);
   }

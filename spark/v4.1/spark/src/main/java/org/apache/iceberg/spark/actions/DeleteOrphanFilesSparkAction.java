@@ -392,15 +392,11 @@ public class DeleteOrphanFilesSparkAction extends BaseSparkAction<DeleteOrphanFi
     // transform before union to avoid extra serialization/deserialization
     FileInfoToFileURI toFileURI = new FileInfoToFileURI(equalSchemes, equalAuthorities);
 
-    Dataset<FileURI> contentFileIdentDS = toFileURI.apply(contentFileDS(table));
-    Dataset<FileURI> manifestFileIdentDS = toFileURI.apply(manifestDS(table));
+    Dataset<FileURI> contentFileIdentDS = toFileURI.apply(reachableManifestAndContentDS(table));
     Dataset<FileURI> manifestListIdentDS = toFileURI.apply(manifestListDS(table));
     Dataset<FileURI> otherMetadataFileIdentDS = toFileURI.apply(otherMetadataFileDS(table));
 
-    return contentFileIdentDS
-        .union(manifestFileIdentDS)
-        .union(manifestListIdentDS)
-        .union(otherMetadataFileIdentDS);
+    return contentFileIdentDS.union(manifestListIdentDS).union(otherMetadataFileIdentDS);
   }
 
   private Dataset<FileURI> actualFileIdentDS() {
