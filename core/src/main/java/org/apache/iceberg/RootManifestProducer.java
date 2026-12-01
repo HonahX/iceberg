@@ -239,15 +239,34 @@ class RootManifestProducer {
     private static RootMetadata fromSnapshot(TableMetadata meta, Snapshot snapshot, FileIO io) {
       if (snapshot == null) {
         return null;
-      } else if (snapshot.manifestListLocation() != null) {
+      } else if (snapshot.rootManifestLocation() == null) {
+        boolean inline = snapshot.manifestListLocation() == null;
         List<TrackedFile> dataManifests =
-            Lists.transform(snapshot.dataManifests(io), TrackedFileAdapters::asTrackedFile);
+            Lists.transform(
+                snapshot.dataManifests(io),
+                manifest -> {
+                  if (inline || missingCounts(manifest)) {
+                    return TrackedFileAdapters.asTrackedFile(
+                        ManifestFiles.readManifestMetadata(
+                            manifest, io, inline ? null : meta.specsById()));
+                  }
+                  return TrackedFileAdapters.asTrackedFile(manifest);
+                });
         List<TrackedFile> deleteManifests =
             Lists.transform(snapshot.deleteManifests(io), TrackedFileAdapters::asTrackedFile);
         return new RootMetadata(ImmutableList.of(), dataManifests, deleteManifests);
       }
 
       return fromRootManifest(meta, snapshot, io);
+    }
+
+    private static boolean missingCounts(ManifestFile manifest) {
+      return manifest.addedFilesCount() == null
+          || manifest.existingFilesCount() == null
+          || manifest.deletedFilesCount() == null
+          || manifest.addedRowsCount() == null
+          || manifest.existingRowsCount() == null
+          || manifest.deletedRowsCount() == null;
     }
   }
 }

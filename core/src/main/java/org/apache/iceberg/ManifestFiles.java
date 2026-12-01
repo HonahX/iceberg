@@ -541,6 +541,76 @@ public class ManifestFiles {
     return input;
   }
 
+  static ManifestFile readManifestMetadata(
+      ManifestFile manifest, FileIO io, Map<Integer, PartitionSpec> specsById) {
+    try (ManifestReader<DataFile> reader = read(manifest, io, specsById)) {
+      PartitionSummary stats = new PartitionSummary(reader.spec());
+      int addedFiles = 0;
+      long addedRows = 0L;
+      int existingFiles = 0;
+      long existingRows = 0L;
+      int deletedFiles = 0;
+      long deletedRows = 0L;
+
+      Long snapshotId = specsById == null ? null : manifest.snapshotId();
+      long maxSnapshotId = Long.MIN_VALUE;
+      for (ManifestEntry<DataFile> entry : reader.entries()) {
+        if (entry.snapshotId() > maxSnapshotId) {
+          maxSnapshotId = entry.snapshotId();
+        }
+
+        switch (entry.status()) {
+          case ADDED:
+            addedFiles += 1;
+            addedRows += entry.file().recordCount();
+            if (snapshotId == null) {
+              snapshotId = entry.snapshotId();
+            }
+            break;
+          case EXISTING:
+            existingFiles += 1;
+            existingRows += entry.file().recordCount();
+            break;
+          case DELETED:
+            deletedFiles += 1;
+            deletedRows += entry.file().recordCount();
+            if (snapshotId == null) {
+              snapshotId = entry.snapshotId();
+            }
+            break;
+        }
+
+        stats.update(entry.file().partition());
+      }
+
+      if (snapshotId == null) {
+        // if no files were added or deleted, use the largest snapshot ID in the manifest
+        snapshotId = maxSnapshotId == Long.MIN_VALUE ? manifest.snapshotId() : maxSnapshotId;
+      }
+
+      return new GenericManifestFile(
+          manifest.path(),
+          manifest.length(),
+          reader.spec().specId(),
+          ManifestContent.DATA,
+          manifest.sequenceNumber(),
+          manifest.minSequenceNumber(),
+          snapshotId,
+          stats.summaries(),
+          manifest.keyMetadata(),
+          addedFiles,
+          addedRows,
+          existingFiles,
+          existingRows,
+          deletedFiles,
+          deletedRows,
+          manifest.firstRowId());
+
+    } catch (IOException e) {
+      throw new RuntimeIOException(e, "Failed to read manifest: %s", manifest.path());
+    }
+  }
+
   static boolean cachingEnabled(FileIO io) {
     try {
       return PropertyUtil.propertyAsBoolean(

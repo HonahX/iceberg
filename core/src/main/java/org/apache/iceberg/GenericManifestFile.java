@@ -74,10 +74,14 @@ public class GenericManifestFile extends SupportsIndexProjection
   }
 
   GenericManifestFile(InputFile file, int specId, long snapshotId) {
+    this(file.location(), file, specId, snapshotId);
+  }
+
+  GenericManifestFile(String location, InputFile file, int specId, long snapshotId) {
     super(ManifestFile.schema().columns().size());
     this.avroSchema = AVRO_SCHEMA;
     this.file = file;
-    this.manifestPath = file.location();
+    this.manifestPath = location;
     this.length = null; // lazily loaded from file
     this.specId = specId;
     this.sequenceNumber = 0;
