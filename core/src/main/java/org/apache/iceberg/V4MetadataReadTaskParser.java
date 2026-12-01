@@ -35,6 +35,7 @@ class V4MetadataReadTaskParser {
   private static final String IO = "file-io";
   private static final String SNAPSHOT = "snapshot";
   private static final String SCHEMA = "schema";
+  private static final String STATS_SCHEMA = "stats-schema";
   private static final String SPECS = "partition-specs";
   private static final String PROJECTION = "projection";
   private static final String SKIP_LEAVES = "skip-leaves";
@@ -51,6 +52,8 @@ class V4MetadataReadTaskParser {
     SnapshotParser.toJson(task.snapshot(), gen);
     gen.writeFieldName(SCHEMA);
     SchemaParser.toJson(task.dataSchema(), gen);
+    gen.writeFieldName(STATS_SCHEMA);
+    SchemaParser.toJson(task.statsSchema(), gen);
     gen.writeArrayFieldStart(SPECS);
     for (PartitionSpec spec : task.specs().values()) {
       PartitionSpecParser.toJson(spec, gen);
@@ -77,6 +80,7 @@ class V4MetadataReadTaskParser {
         FileIOParser.fromJson(JsonUtil.get(IO, json), null),
         SnapshotParser.fromJson(JsonUtil.get(SNAPSHOT, json)),
         schema,
+        json.has(STATS_SCHEMA) ? SchemaParser.fromJson(JsonUtil.get(STATS_SCHEMA, json)) : schema,
         PartitionUtil.indexSpecs(specs),
         SchemaParser.fromJson(JsonUtil.get(PROJECTION, json)),
         ExpressionParser.fromJson(JsonUtil.get(RESIDUAL, json)),

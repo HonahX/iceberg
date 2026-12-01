@@ -28,6 +28,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.encryption.EncryptionUtil;
 import org.apache.iceberg.expressions.Expressions;
@@ -37,6 +38,7 @@ import org.apache.iceberg.io.OutputFile;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableMap;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
+import org.apache.iceberg.types.Conversions;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -307,6 +309,61 @@ class TestV4ScanPlanning {
                 "reference_snapshot_id",
                 "is_root"))
         .containsExactly(List.of(oldId, false));
+  }
+
+  @Test
+  void fileMetadataProjectsTypedBoundsAndCounts() throws IOException {
+    Table table = metadataTable(4);
+    int id = SCHEMA.findField("id").fieldId();
+    Metrics metrics =
+        new Metrics(
+            3L,
+            null,
+            Map.of(id, 3L),
+            Map.of(id, 0L),
+            null,
+            Map.of(id, Conversions.toByteBuffer(Types.IntegerType.get(), 10)),
+            Map.of(id, Conversions.toByteBuffer(Types.IntegerType.get(), 19)));
+    table
+        .newAppend()
+        .appendFile(
+            DataFiles.builder(table.spec())
+                .withPath(FILE_A)
+                .withFileSizeInBytes(16)
+                .withMetrics(metrics)
+                .build())
+        .commit();
+    Table files = MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.FILES);
+    assertThat(
+            metadataValues(
+                files.newScan(),
+                "value_counts",
+                "readable_metrics.id.lower_bound",
+                "readable_metrics.id.upper_bound",
+                "readable_metrics.id.null_value_count"))
+        .containsExactly(List.of(Map.of(id, 3L), 10, 19, 0L));
+  }
+
+  @Test
+  void rawMetricsKeepDroppedColumnIdsWhenNamesAreReused() throws IOException {
+    Table table = metadataTable(4);
+    int oldId = table.schema().findField("id").fieldId();
+    Metrics metrics = new Metrics(3L, null, Map.of(oldId, 3L), null, null, null, null);
+    table
+        .newAppend()
+        .appendFile(
+            DataFiles.builder(table.spec())
+                .withPath(FILE_A)
+                .withFileSizeInBytes(16)
+                .withMetrics(metrics)
+                .build())
+        .commit();
+    table.updateSchema().deleteColumn("id").commit();
+    table.updateSchema().addColumn("id", Types.StringType.get()).commit();
+
+    Table files = MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.FILES);
+    assertThat(metadataValues(files.newScan(), "value_counts", "readable_metrics.id.value_count"))
+        .containsExactly(Arrays.asList(Map.of(oldId, 3L), null));
   }
 
   private Table metadataTable(int version) {

@@ -585,9 +585,13 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
             ImmutableMap.of(TrackedFile.TRACKING.fieldId(), TrackingStruct.SCAN_TYPE));
       }
 
-      Preconditions.checkState(metricsConfig != null, "Metrics config is required");
+      Preconditions.checkState(
+          requestedStatsFieldIds != null || metricsConfig != null, "Metrics config is required");
 
-      Types.StructType tableStatsSchema = StatsUtil.statsWriteSchema(tableSchema, metricsConfig);
+      Types.StructType tableStatsSchema =
+          requestedStatsFieldIds != null
+              ? StatsUtil.statsReadSchema(tableSchema, statsFieldIds())
+              : StatsUtil.statsWriteSchema(tableSchema, metricsConfig);
       Schema tableManifestSchema =
           TypeUtil.replaceFieldTypes(
               TrackedFile.readSchema(unionPartitionType, tableStatsSchema),

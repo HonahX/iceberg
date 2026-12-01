@@ -18,6 +18,7 @@
  */
 package org.apache.iceberg;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,6 +39,7 @@ class V4MetadataReadTask extends BaseFileScanTask implements DataTask {
   private final FileIO io;
   private final Snapshot snapshot;
   private final Schema dataSchema;
+  private final Schema statsSchema;
   private final Map<Integer, PartitionSpec> specs;
   private final Schema projection;
   private final Set<String> skipLeaves;
@@ -64,6 +66,7 @@ class V4MetadataReadTask extends BaseFileScanTask implements DataTask {
         table.io(),
         snapshot,
         table.schema(),
+        statsSchema(table, projection),
         table.specs(),
         projection,
         context.ignoreResiduals() ? Expressions.alwaysTrue() : context.rowFilter(),
@@ -76,6 +79,7 @@ class V4MetadataReadTask extends BaseFileScanTask implements DataTask {
       FileIO io,
       Snapshot snapshot,
       Schema dataSchema,
+      Schema statsSchema,
       Map<Integer, PartitionSpec> specs,
       Schema projection,
       Expression residual,
@@ -92,8 +96,36 @@ class V4MetadataReadTask extends BaseFileScanTask implements DataTask {
     this.io = io;
     this.snapshot = snapshot;
     this.dataSchema = dataSchema;
+    this.statsSchema = statsSchema;
     this.specs = Maps.newHashMap(specs);
     this.projection = projection;
+  }
+
+  private static Schema statsSchema(Table table, Schema projection) {
+    boolean raw =
+        MetricsUtil.READABLE_METRIC_COLS.stream()
+            .anyMatch(col -> projection.findField(col.originalCol().fieldId()) != null);
+    if (!raw) {
+      return projection.findField(MetricsUtil.READABLE_METRICS) == null
+          ? new Schema()
+          : table.schema();
+    }
+    // Raw maps key by field ID. A dropped column can still have metrics in a retained manifest,
+    // even when its name has since been assigned to a different field.
+    Map<Integer, Types.NestedField> fields = Maps.newLinkedHashMap();
+    List<Schema> schemas =
+        table.schemas().values().stream()
+            .sorted(Comparator.comparingInt(Schema::schemaId).reversed())
+            .toList();
+    for (Schema schema : schemas) {
+      for (int id : schema.idToName().keySet()) {
+        Types.NestedField field = schema.findField(id);
+        if (field.type().isPrimitiveType()) {
+          fields.putIfAbsent(id, Types.NestedField.optional(id, "field_" + id, field.type()));
+        }
+      }
+    }
+    return new Schema(List.copyOf(fields.values()));
   }
 
   private static DataFile metadataFile(String location, FileIO io, Snapshot snapshot) {
@@ -130,6 +162,10 @@ class V4MetadataReadTask extends BaseFileScanTask implements DataTask {
     return dataSchema;
   }
 
+  Schema statsSchema() {
+    return statsSchema;
+  }
+
   Map<Integer, PartitionSpec> specs() {
     return specs;
   }
@@ -151,12 +187,12 @@ class V4MetadataReadTask extends BaseFileScanTask implements DataTask {
   public CloseableIterable<StructLike> rows() {
     ManifestFile root = RootManifestFile.from(snapshot, location, io);
     boolean entries = type == MetadataTableType.ENTRIES || type == MetadataTableType.ALL_ENTRIES;
+    Types.NestedField metrics = projection.findField(MetricsUtil.READABLE_METRICS);
     CloseableIterable<V4MetadataEntries.Entry> files =
         V4MetadataEntries.files(
-            root, location, io, dataSchema, specs, !entries, !entries, skipLeaves);
+            root, location, io, statsSchema, specs, !entries, !entries, skipLeaves);
     CloseableIterable<V4MetadataEntries.Entry> filtered =
         CloseableIterable.filter(files, entry -> matches(entry.file().content()));
-    Types.NestedField metrics = projection.findField(MetricsUtil.READABLE_METRICS);
     Schema physical =
         new Schema(projection.columns().stream().filter(f -> !f.equals(metrics)).toList());
     Map<Integer, StructProjection> projections = Maps.newHashMap();
