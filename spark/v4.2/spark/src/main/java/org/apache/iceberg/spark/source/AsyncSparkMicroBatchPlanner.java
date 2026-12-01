@@ -328,9 +328,10 @@ class AsyncSparkMicroBatchPlanner extends BaseSparkMicroBatchPlanner implements 
       if (rowsSeen >= unpackedLimits.getMaxRows()) {
         if (filesSeen == 1 && rowsSeen > unpackedLimits.getMaxRows()) {
           LOG.warn(
-              "File {} at offset {} contains {} records, exceeding maxRecordsPerMicroBatch limit of {}. "
-                  + "This file will be processed entirely to guarantee forward progress. "
-                  + "Consider increasing the limit or writing smaller files to avoid unexpected memory usage.",
+              "File {} at offset {} contains {} records, exceeding maxRecordsPerMicroBatch limit of"
+                  + " {}. This file will be processed entirely to guarantee forward progress."
+                  + " Consider increasing the limit or writing smaller files to avoid unexpected"
+                  + " memory usage.",
               elem.second().file().location(),
               elem.first(),
               fileRows,
@@ -402,9 +403,8 @@ class AsyncSparkMicroBatchPlanner extends BaseSparkMicroBatchPlanner implements 
       Snapshot snapshot, long startFileIndex, long endFileIndex, boolean shouldScanAllFile) {
     LOG.info("Adding MicroBatch for snapshot: {} to the queue", snapshot.snapshotId());
     MicroBatches.MicroBatch microBatch =
-        MicroBatches.from(snapshot, table().io())
+        MicroBatches.from(table(), snapshot)
             .caseSensitive(readConf().caseSensitive())
-            .specsById(table().specs())
             .generate(startFileIndex, endFileIndex, Long.MAX_VALUE, shouldScanAllFile);
 
     long position = startFileIndex;

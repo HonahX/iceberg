@@ -159,11 +159,9 @@ public final class TestStructuredStreamingRead3 extends CatalogTestBase {
   @BeforeEach
   public void setupTable() {
     sql(
-        "CREATE TABLE %s "
-            + "(id INT, data STRING) "
-            + "USING iceberg "
-            + "PARTITIONED BY (bucket(3, id)) "
-            + "TBLPROPERTIES ('commit.manifest.min-count-to-merge'='3', 'commit.manifest-merge.enabled'='true')",
+        "CREATE TABLE %s (id INT, data STRING) USING iceberg PARTITIONED BY (bucket(3, id))"
+            + " TBLPROPERTIES ('commit.manifest.min-count-to-merge'='3',"
+            + " 'commit.manifest-merge.enabled'='true')",
         tableName);
     this.table = validationCatalog.loadTable(tableIdent);
     microBatches.set(0);
@@ -190,6 +188,22 @@ public final class TestStructuredStreamingRead3 extends CatalogTestBase {
 
     List<SimpleRecord> actual = rowsAvailable(query);
     assertThat(actual).containsExactlyInAnyOrderElementsOf(Iterables.concat(expected));
+  }
+
+  @Test
+  void readAppendsAcrossV4Upgrade() throws Exception {
+    sql("ALTER TABLE %s SET TBLPROPERTIES ('format-version' = '3')", tableName);
+    sql("INSERT INTO %s VALUES (1, 'before')", tableName);
+    sql("ALTER TABLE %s SET TBLPROPERTIES ('format-version' = '4')", tableName);
+    sql("INSERT INTO %s VALUES (2, 'after'), (3, 'after')", tableName);
+
+    StreamingQuery query =
+        startStream(ImmutableMap.of(SparkReadOptions.STREAMING_MAX_FILES_PER_MICRO_BATCH, "1"));
+    assertThat(rowsAvailable(query))
+        .containsExactlyInAnyOrder(
+            new SimpleRecord(1, "before"),
+            new SimpleRecord(2, "after"),
+            new SimpleRecord(3, "after"));
   }
 
   @Test
