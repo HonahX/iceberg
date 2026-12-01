@@ -1,0 +1,242 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License").  You may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Offline checks for the Spark V4 guide. Run with python3 dev/spark-v4/tests/test_guide.py."""
+
+import re
+import subprocess
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+
+GUIDE = Path(__file__).resolve().parents[1]
+REPO = GUIDE.parents[1]
+PROCEDURES = REPO / "spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures"
+
+
+class GuidePage(HTMLParser):
+    def __init__(self, path):
+        super().__init__()
+        self.links = []
+        self.anchors = []
+        self.navigation = {}
+        self.details = []
+        self.in_nav = False
+        self.text = None
+        self.feed(path.read_text(encoding="utf-8"))
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if "id" in attrs:
+            self.anchors.append(attrs["id"])
+        for name in ("href", "src"):
+            if name in attrs:
+                self.links.append(attrs[name])
+        for value in attrs.values():
+            self.links.extend(re.findall(r"url\((#[^)]+)\)", value or ""))
+        if tag == "nav":
+            self.in_nav = True
+        if self.in_nav and tag == "a":
+            self.navigation[attrs["href"]] = attrs.get("aria-current")
+        if tag == "details":
+            self.text = []
+            self.details.append((attrs.get("id"), self.text))
+
+    def handle_endtag(self, tag):
+        if tag == "nav":
+            self.in_nav = False
+        if tag == "details":
+            self.text = None
+        elif self.text is not None and tag in ("summary", "p"):
+            self.text.append("\n")
+
+    def handle_data(self, data):
+        if self.text is not None:
+            self.text.append(data)
+
+
+def git(*args):
+    return subprocess.check_output(
+        ["git", "-c", "log.showSignature=false", "--no-pager", *args],
+        cwd=REPO,
+        text=True,
+    ).strip()
+
+
+def spark_procedures():
+    registry = (PROCEDURES / "SparkProcedures.java").read_text(encoding="utf-8")
+    signatures = {}
+    classes = re.findall(r"mapBuilder\.put\(\s*(\w+)\.NAME", registry)
+    if len(classes) != registry.count("mapBuilder.put("):
+        raise ValueError("Found an unrecognized Spark procedure registration")
+    for cls in classes:
+        source = (PROCEDURES / f"{cls}.java").read_text(encoding="utf-8")
+        name = re.search(r'\bNAME\s*=\s*"([^"]+)"', source)[1]
+        params = {
+            variable: argument + (" (required)" if kind == "required" else "")
+            for variable, kind, argument in re.findall(
+                r'ProcedureParameter\s+(\w+)\s*=\s*(optional|required)InParameter\(\s*"([^"]+)"',
+                source,
+            )
+        }
+        order = re.search(r"new ProcedureParameter\[\]\s*\{([^}]*)\}", source)[1]
+        signatures[name] = [
+            params[key.strip()] for key in order.split(",") if key.strip()
+        ]
+    return signatures
+
+
+def module(path):
+    if path.parts[0] in {"spark", "flink"}:
+        return "/".join(path.parts[:2])
+    return path.parts[0]
+
+
+class TestGuide(unittest.TestCase):
+    def test_local_links_and_navigation(self):
+        pages = {p: GuidePage(p) for p in GUIDE.glob("*.html")}
+        self.assertIn(GUIDE / "index.html", pages)
+        for path, page in pages.items():
+            with self.subTest(page=path.name):
+                self.assertEqual(set(page.navigation), {p.name for p in pages})
+                self.assertEqual(
+                    [
+                        name
+                        for name, current in page.navigation.items()
+                        if current == "page"
+                    ],
+                    [path.name],
+                )
+                self.assertCountEqual(
+                    page.anchors, set(page.anchors), "Duplicate HTML ID"
+                )
+            for link in page.links:
+                with self.subTest(page=path.name, link=link):
+                    target = urlsplit(link)
+                    if target.scheme or target.netloc:
+                        continue
+                    dest = (
+                        (path.parent / unquote(target.path)).resolve()
+                        if target.path
+                        else path
+                    )
+                    self.assertTrue(
+                        dest.is_relative_to(REPO) and dest.is_file(), str(dest)
+                    )
+                    if target.fragment:
+                        self.assertIn(
+                            dest, pages, "Fragment must identify a guide page"
+                        )
+                        self.assertIn(unquote(target.fragment), pages[dest].anchors)
+
+    def test_spark_procedure_signatures(self):
+        details = GuidePage(GUIDE / "operations.html").details
+        names = {name: "".join(text) for name, text in details if name}
+        signatures = spark_procedures()
+        self.assertTrue(signatures)
+        self.assertEqual(set(signatures), set(names))
+        for name, expected in signatures.items():
+            with self.subTest(procedure=name):
+                lines = names[name].splitlines()
+                self.assertEqual(lines[0], name)
+                arguments = next(line for line in lines if line.startswith("Arguments"))
+                self.assertEqual(
+                    arguments.split("·", 1)[1].strip().split(", "), expected
+                )
+
+    def test_each_implementation_commit_has_a_draft_and_tests(self):
+        review = GUIDE / "review.html"
+        page = GuidePage(review)
+        base = re.search(
+            r'data-stack-base="([a-f0-9]{40})"', review.read_text(encoding="utf-8")
+        ).group(1)
+        # Freeze the reviewed interval at the guide's revision even if main advances.
+        revision = (
+            git(
+                "log",
+                "-1",
+                "--diff-filter=A",
+                "--format=%H",
+                "--",
+                review.relative_to(REPO).as_posix(),
+            )
+            or "HEAD"
+        )
+        commits = git(
+            "rev-list", "--reverse", "--first-parent", f"{base}..{revision}"
+        ).splitlines()
+        drafts = {}
+        for _, parts in page.details:
+            lines = "".join(parts).splitlines()
+            parsed = re.fullmatch(r"(.+?)\s*·\s*([0-9a-f]{7,40})", lines[0])
+            if parsed:
+                title, sha = parsed.groups()
+                self.assertNotIn(title, drafts)
+                drafts[title] = (sha, "\n".join(lines[1:]))
+
+        reviewed = []
+        for sha in commits:
+            changes = git("diff", "--no-renames", "--name-status", sha + "^", sha)
+            files = {
+                Path(path): status
+                for status, path in (
+                    line.split("\t", 1) for line in changes.splitlines()
+                )
+            }
+            paths = set(files)
+            if all(p.is_relative_to(GUIDE.relative_to(REPO)) for p in paths):
+                if review.relative_to(REPO) in paths:
+                    self.assertIn(Path(__file__).resolve().relative_to(REPO), paths)
+                continue
+            title = git("show", "-s", "--format=%s", sha)
+            reviewed.append(title)
+            with self.subTest(commit=sha[:9], title=title):
+                self.assertTrue(title in drafts, f"Missing PR draft for {title}")
+                short, draft = drafts[title]
+                self.assertTrue(sha.startswith(short), short)
+                self.assertRegex(draft, r"Related [^\n]+: https://")
+                self.assertIn("Test plan:", draft)
+                self.assertIn("**AI Disclosure**", draft)
+                for field in (
+                    "Model",
+                    "Platform/Tool",
+                    "Human Oversight",
+                    "Prompt Summary",
+                ):
+                    self.assertRegex(draft, rf"- {field}: \S")
+
+                test_paths = {p for p, status in files.items() if status != "D"}
+                tests = {module(p) for p in test_paths if "src/test/" in p.as_posix()}
+                if Path("dev/spark-v4-e2e.py") in test_paths:
+                    tests.add("spark/v4.1")
+                self.assertTrue(tests, "The commit must contain a regression test")
+                for owner in {module(p) for p in paths if "src/main/" in p.as_posix()}:
+                    expected = {"api", "core"} if owner == "api" else {owner}
+                    self.assertTrue(
+                        tests & expected, f"Missing {owner} regression test"
+                    )
+        self.assertTrue(reviewed)
+        self.assertEqual(
+            list(drafts), reviewed, "Drafts must match the commit series in order"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

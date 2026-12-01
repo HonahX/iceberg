@@ -1,0 +1,151 @@
+<!doctype html>
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Spark SQL and procedure reference · Iceberg V4 on Spark</title>
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
+<a href="operations.html" aria-current="page">SQL & procedures</a>
+<a href="community.html">Specification & community</a>
+<a href="review.html">Build & review</a>
+</nav></div></header>
+<main>
+<h1>Spark SQL and procedure reference</h1>
+<p class="lead">Choose a SQL operation to see what it asks Iceberg to commit. Each procedure lists its prerequisites, its relationship to V4 metadata, and the level of verification on this branch.</p>
+<div class="toc"><a href="#ddl">DDL</a> <a href="#dml">DML and reads</a> <a href="#procedures">20 procedures</a> <a href="#engines">Engine boundaries</a></div>
+<h2 id="ddl">Table and schema DDL</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Command</th><th scope="col">Requirements</th><th scope="col">Effect on a V4 table</th></tr></thead>
+<tbody>
+<tr><td>CREATE TABLE / CTAS</td><td>Select the Iceberg catalog, a schema and format-version 4. CTAS also needs a staged table catalog for atomic visibility.</td><td>Create writes table JSON. CTAS writes data and commits the first root before the staged table becomes visible.</td></tr>
+<tr><td>REPLACE TABLE / RTAS</td><td>Use SparkCatalog for atomic replacement. Carry forward the intended partition spec and properties.</td><td>Builds replacement metadata in a transaction. RTAS also adds a snapshot. Prior snapshots can remain available for time travel.</td></tr>
+<tr><td>ALTER TABLE · columns</td><td>ADD, RENAME, ALTER and DROP change schema metadata. Type changes must be legal promotions and references must remain valid.</td><td>Column IDs identify fields after a rename. Old files supply initial defaults or null for newly added fields. The Spark proof adds a nullable column between snapshots.</td></tr>
+<tr><td>ALTER TABLE · properties / location / rename</td><td>Catalog capabilities govern names and locations. Upgrade by setting format-version to 4.</td><td>Upgrading alone keeps older snapshot roots. The first subsequent data commit introduces a native root. Relocating data requires the catalog and stored paths to agree on the table base.</td></tr>
+<tr><td>Partition and write layout</td><td>ADD, DROP or REPLACE PARTITION FIELD and WRITE ORDERED BY / DISTRIBUTED BY PARTITION require the matching Iceberg SQL extensions.</td><td>New files use the new spec or sort order. Older files retain their IDs. The planner must interpret each entry with its own partition spec.</td></tr>
+<tr><td>Identifier fields and constraints</td><td>V4 replaces schema identifier fields with primary-key declarations.</td><td>An upgrade converts eligible identifiers to an unenforced key. SET IDENTIFIER FIELDS cannot create one on V4. The branch can read declarations and blocks writes requiring enforcement it cannot perform.</td></tr>
+<tr><td>CREATE / REPLACE / DROP BRANCH or TAG</td><td>Use an existing table, a valid reference and a retained snapshot. Tags are read-only.</td><td>These operations change refs in table JSON. A write directed to a branch resolves its parent through that ref.</td></tr>
+<tr><td>DROP TABLE / PURGE</td><td>DROP unregisters a table where supported. PURGE also requests physical deletion.</td><td>Spark checks gc.enabled before unregistering. PURGE follows retained legacy and native snapshots to data, vectors and metadata. The JDBC smoke test checks both rejection with GC disabled and physical cleanup with GC enabled.</td></tr>
+<tr><td>Namespaces, views, metadata inspection</td><td>SHOW, DESCRIBE, SHOW CREATE, and namespace/view DDL depend on catalog capabilities.</td><td>Name and schema operations normally read catalog metadata. Iceberg views have a separate format specification. The history, refs, snapshots and metadata_log_entries relations read table JSON.</td></tr>
+</tbody></table></div>
+<p><a href="../../docs/docs/spark-ddl.md">Spark DDL reference</a> · <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java">Spark catalog implementation</a></p>
+<h2 id="dml">Reads and data changes</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Operation</th><th scope="col">Requirements</th><th scope="col">Commit or scan path</th></tr></thead>
+<tbody>
+<tr><td>SELECT / time travel</td><td>Use a snapshot ID, timestamp, branch or tag when a historical version is needed.</td><td>Select the snapshot first. Native roots use FilePlanner; legacy roots keep the manifest-list path. The e2e checks old and new rows across an upgrade.</td></tr>
+<tr><td>INSERT INTO / append</td><td>Columns must match or be safely cast to the target schema.</td><td>Executor outputs become ADDED entries. The root assigns row IDs and sequence numbers. Both write modes use the same append operation.</td></tr>
+<tr><td>INSERT OVERWRITE · static</td><td>The optional static partition clause limits replacement. Omitting it can replace the entire table.</td><td>OverwriteFiles removes files matching the replacement filter and adds new ones in the same snapshot. Prior snapshots keep their file references.</td></tr>
+<tr><td>INSERT OVERWRITE · dynamic</td><td>Set <code>spark.sql.sources.partitionOverwriteMode=dynamic</code>, or use DataFrameWriterV2.overwritePartitions().</td><td>ReplacePartitions removes previously live files in partitions represented by the input. Partition evolution and partial file matches require validation.</td></tr>
+<tr><td>TRUNCATE TABLE</td><td>Use an Iceberg table in the Spark catalog.</td><td>Commit an empty current table by removing every live file. Readers of an older retained snapshot still see its rows. Verified in SQL.</td></tr>
+<tr><td>DELETE FROM</td><td>A predicate matching whole files permits a metadata-only delete. A partial match needs a row-level implementation.</td><td>Copy-on-write replaces affected data files with survivors. Merge-on-read adds or replaces a Puffin DV on each affected file. An unqualified delete removes every live file.</td></tr>
+<tr><td>UPDATE</td><td>Rows matching the predicate receive the assigned values. Partition moves may write a different data file.</td><td>Copy-on-write replaces affected files. Merge-on-read writes replacement rows and records old positions in DVs. Both commit the replacement atomically.</td></tr>
+<tr><td>MERGE INTO</td><td>Join the source to the target. At most one source row may update a target row. Clause support follows the Spark version.</td><td>Matched UPDATE/DELETE, unmatched INSERT, and supported NOT MATCHED BY SOURCE actions become one rewrite or row delta. Equality delete files cannot be produced in V4.</td></tr>
+<tr><td>DataFrameWriterV2 / mergeInto</td><td>Use writeTo(table).append(), overwrite(condition), overwritePartitions() or the corresponding create/replace APIs.</td><td>These entry points reach the same Iceberg operations as SQL. The physical metadata contract is shared across Spark frontends.</td></tr>
+<tr><td>Branch writes / write-audit-publish</td><td>Choose a writable branch or staged WAP target. The branch must exist.</td><td>Resolve the branch parent, validate conflicts there, commit the new root, then update that ref. Publishing may need replay when fast-forward is impossible.</td></tr>
+<tr><td>Streaming append sink / microbatch source</td><td>Use a checkpoint for replay. A streaming source needs a deterministic position and a retained snapshot.</td><td>Appends can be processed in bounded batches. Resuming partway through a large native root may reread its prefix to find the saved offset. An append-only stream cannot interpret updates or deletes as row-level change events. See the build page for the verified cases.</td></tr>
+</tbody></table></div>
+<p><a href="../../docs/docs/spark-writes.md">Spark write syntax</a> · <a href="../../docs/docs/spark-queries.md">Queries and time travel</a> · <a href="../../docs/docs/spark-structured-streaming.md">Structured Streaming</a></p>
+<details><summary>Run a small sequence of SQL changes</summary>
+<p>Use the orders table from the first page. In a Spark SQL session configured like the harness, each statement commits a new snapshot when it changes data.</p>
+<pre><code>INSERT INTO local.db.orders VALUES (6, 'open');
+UPDATE local.db.orders SET state = 'paid' WHERE id = 5;
+MERGE INTO local.db.orders t
+USING (SELECT 7L AS id, 'open' AS state) s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET state = s.state
+WHEN NOT MATCHED THEN INSERT (id, state) VALUES (s.id, s.state);
+DELETE FROM local.db.orders WHERE id = 6;
+SELECT snapshot_id, operation, root_manifest FROM local.db.orders.snapshots;
+CALL local.system.ancestors_of('db.orders');</code></pre>
+<p>To compare write strategies, create separate tables with the three row-level properties <code>write.delete.mode</code>, <code>write.update.mode</code>, and <code>write.merge.mode</code> all set to <code>copy-on-write</code> or <code>merge-on-read</code>. Under merge-on-read, inspect the file descriptor’s deletion vector after updating a row in a file with multiple rows.</p></details>
+<h2 id="procedures">The Spark 4.1 procedure registry</h2>
+<p>Use <code>CALL catalog.system.procedure(...)</code>. Spark 4.x has native procedure resolution. The demo loads Iceberg’s extensions for the complete SQL session. Supply arguments by name or by position within a call. Expand a name for its arguments and V4 behavior.</p>
+<details id="rollback_to_snapshot"><summary><code>rollback_to_snapshot</code></summary>
+<p>Move the current pointer to a retained ancestor. No new manifest is written.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code> (required)</p>
+<p><strong>Verified in SQL.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RollbackToSnapshotProcedure.java">Procedure source</a></p></details><details id="rollback_to_timestamp"><summary><code>rollback_to_timestamp</code></summary>
+<p>Choose the most recent valid history entry before the requested time. Retained history and ancestry govern the result.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>timestamp</code> (required)</p>
+<p><strong>Metadata path, inspected.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RollbackToTimestampProcedure.java">Procedure source</a></p></details><details id="set_current_snapshot"><summary><code>set_current_snapshot</code></summary>
+<p>Supply exactly one of snapshot_id or ref. Select a retained snapshot even if it is outside the current ancestry.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code>, <code>ref</code></p>
+<p><strong>Metadata path, inspected.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/SetCurrentSnapshotProcedure.java">Procedure source</a></p></details><details id="fast_forward"><summary><code>fast_forward</code></summary>
+<p>The target head must descend from the starting branch head. Move the branch pointer without rewriting files.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>branch</code> (required), <code>to</code> (required)</p>
+<p><strong>Verified in SQL on a branch containing a committed append.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/FastForwardBranchProcedure.java">Procedure source</a></p></details><details id="ancestors_of"><summary><code>ancestors_of</code></summary>
+<p>Walk parent IDs from the named table or selected snapshot. Root layout has no effect on this traversal.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code></p>
+<p><strong>Verified in SQL.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/AncestorsOfProcedure.java">Procedure source</a></p></details><details id="cherrypick_snapshot"><summary><code>cherrypick_snapshot</code></summary>
+<p>Fast-forward when possible. Diverged appends or dynamic overwrites require replay of the source snapshot’s added and removed files.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code> (required)</p>
+<p><strong>Fast-forward path inspected. Root change replay needs separate coverage.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/CherrypickSnapshotProcedure.java">Procedure source</a></p></details><details id="publish_changes"><summary><code>publish_changes</code></summary>
+<p>Find a staged snapshot by its unique WAP ID. Publishing delegates to cherry-pick and inherits its replay requirements.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>wap_id</code> (required)</p>
+<p><strong>Conditional on cherry-pick.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/PublishChangesProcedure.java">Procedure source</a></p></details><details id="expire_snapshots"><summary><code>expire_snapshots</code></summary>
+<p>File cleanup needs the full retained and expired trees, including shared Puffin files. The Spark action explicitly rejects tables with any retained native root before expiration.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>older_than</code>, <code>retain_last</code>, <code>max_concurrent_deletes</code>, <code>stream_results</code>, <code>snapshot_ids</code>, <code>clean_expired_metadata</code></p>
+<p><strong>Guarded by the Spark action.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/ExpireSnapshotsProcedure.java">Procedure source</a></p></details><details id="remove_orphan_files"><summary><code>remove_orphan_files</code></summary>
+<p>Compare candidate locations to all referenced content and metadata across snapshots. The implementation uses all-files and all-manifests tables.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>older_than</code>, <code>location</code>, <code>dry_run</code>, <code>max_concurrent_deletes</code>, <code>file_list_view</code>, <code>equal_schemes</code>, <code>equal_authorities</code>, <code>prefix_mismatch_mode</code>, <code>prefix_listing</code>, <code>stream_results</code></p>
+<p><strong>Guarded metadata tables.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RemoveOrphanFilesProcedure.java">Procedure source</a></p></details><details id="rewrite_data_files"><summary><code>rewrite_data_files</code></summary>
+<p>Bin-pack or sort small data files, preserve logical rows and commit a RewriteFiles replacement. Existing deletes and row lineage must remain valid.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>strategy</code>, <code>sort_order</code>, <code>options</code>, <code>where</code>, <code>branch</code></p>
+<p><strong>Verified in SQL with bin-pack compaction, a fresh reader and historical reads.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RewriteDataFilesProcedure.java">Procedure source</a></p></details><details id="rewrite_manifests"><summary><code>rewrite_manifests</code></summary>
+<p>Regroup manifest entries without rewriting table data. A V4 implementation must handle mixed-spec leaves, direct root entries and both manifest bitmaps.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>use_caching</code>, <code>spec_id</code>, <code>sort_by</code></p>
+<p><strong>Legacy manifest action. Native-root rewriting remains a separate operation.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RewriteManifestsProcedure.java">Procedure source</a></p></details><details id="rewrite_position_delete_files"><summary><code>rewrite_position_delete_files</code></summary>
+<p>Compact standalone position-delete files. Newly written V4 row deletes are colocated DVs. Replacing a vector must preserve its live positions.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>options</code>, <code>where</code></p>
+<p><strong>Legacy position-deletes metadata path.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RewritePositionDeleteFilesProcedure.java">Procedure source</a></p></details><details id="compute_table_stats"><summary><code>compute_table_stats</code></summary>
+<p>Compute sketches such as distinct counts from a snapshot and commit a statistics file associated with that snapshot. Requires supported column types.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code>, <code>columns</code></p>
+<p><strong>Data scan and statistics commit paths inspected. Sketch output was not exercised by the SQL suite.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/ComputeTableStatsProcedure.java">Procedure source</a></p></details><details id="compute_partition_stats"><summary><code>compute_partition_stats</code></summary>
+<p>Summarize a snapshot by partition. The existing partition aggregation needs a root-aware inventory of data and delete files.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code></p>
+<p><strong>Legacy manifest enumeration.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/ComputePartitionStatsProcedure.java">Procedure source</a></p></details><details id="add_files"><summary><code>add_files</code></summary>
+<p>Import compatible Hive or path-based data files into an existing table. The source files become table-owned. Duplicate checking needs complete live-file paths.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>source_table</code> (required), <code>partition_filter</code>, <code>check_duplicate_files</code>, <code>parallelism</code></p>
+<p><strong>See the import and duplicate checks on the build page.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/AddFilesProcedure.java">Procedure source</a></p></details><details id="snapshot"><summary><code>snapshot</code></summary>
+<p>Create a separate Iceberg table sharing files with a source Spark table. Source catalog and table format must support import.</p>
+<p><strong>Arguments</strong> · <code>source_table</code> (required), <code>table</code> (required), <code>location</code>, <code>properties</code>, <code>parallelism</code>, <code>ignore_missing_files</code></p>
+<p><strong>Uses the import path. Catalog-specific behavior requires separate testing.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/SnapshotTableProcedure.java">Procedure source</a></p></details><details id="migrate"><summary><code>migrate</code></summary>
+<p>Replace a source catalog table with an Iceberg table pointing at existing files. Backup and rename depend on the source catalog.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>properties</code>, <code>drop_backup</code>, <code>backup_table_name</code>, <code>parallelism</code>, <code>ignore_missing_files</code></p>
+<p><strong>Uses the import path. Catalog-specific behavior requires separate testing.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/MigrateTableProcedure.java">Procedure source</a></p></details><details id="register_table"><summary><code>register_table</code></summary>
+<p>Register an existing Iceberg metadata file in a catalog that implements registration. Root selection happens when the registered table is scanned.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>metadata_file</code> (required)</p>
+<p><strong>Catalog path inspected.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RegisterTableProcedure.java">Procedure source</a></p></details><details id="create_changelog_view"><summary><code>create_changelog_view</code></summary>
+<p>Construct a changelog across snapshots. A full V4 implementation needs deleted and replaced entries, per-commit leaf masks and semantics for row-level deletes.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>changelog_view</code>, <code>options</code>, <code>compute_updates</code>, <code>identifier_columns</code>, <code>net_changes</code></p>
+<p><strong>Legacy changelog path. Open community work is linked on the specification page.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/CreateChangelogViewProcedure.java">Procedure source</a></p></details><details id="rewrite_table_path"><summary><code>rewrite_table_path</code></summary>
+<p>Stage rewritten metadata and a copy plan. Native roots, leaves, DVs, column files and relative paths need coordinated handling.</p>
+<p><strong>Arguments</strong> · <code>table</code> (required), <code>source_prefix</code> (required), <code>target_prefix</code> (required), <code>start_version</code>, <code>end_version</code>, <code>staging_location</code>, <code>create_file_list</code></p>
+<p><strong>Legacy manifest traversal.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RewriteTablePathProcedure.java">Procedure source</a></p></details>
+<p><a href="../../docs/docs/spark-procedures.md">Detailed arguments and outputs</a> · <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/SparkProcedures.java">Procedure registry</a></p>
+<h2 id="engines">Where other engines connect</h2>
+<div class="boxes"><section class="box"><h3>Spark</h3><p>Executors produce descriptors. The driver commits them through the SDK. Native-root batch planning delegates to the SDK even when distributed planning is requested. The local proof uses Spark 4.1.4 and a JDBC catalog. A distributed cluster, remote object store, and REST catalog have separate integration requirements.</p></section><section class="box"><h3>Flink</h3><p>A checkpoint can hold a private staging manifest before the committer opens it and submits descriptors. Its transport format is independent of the table root. Checkpoint transport is covered on 1.20, 2.2 and 2.3. A sink that emits equality deletes needs a different upsert strategy for V4.</p></section><section class="box"><h3>Kafka Connect</h3><p>Task results travel to the coordinator as file descriptors. The coordinator commits appends or row deltas. The shared SDK supplies the root writer. Equality-delete CDC requires a different connector write strategy.</p></section></div>
+<p><a href="../../flink/v2.3/flink/src/main/java/org/apache/iceberg/flink/sink/FlinkManifestUtil.java">Flink checkpoint transport</a> · <a href="../../flink/v2.3/flink/src/main/java/org/apache/iceberg/flink/sink/IcebergFilesCommitter.java">Flink committer</a> · <a href="../../kafka-connect/kafka-connect/src/main/java/org/apache/iceberg/connect/channel/Coordinator.java">Kafka Connect coordinator</a></p>
+</main>
+<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · November 30, 2026</footer>
+</body>
+</html>

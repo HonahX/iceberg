@@ -1,0 +1,173 @@
+<!doctype html>
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>How Spark reads and writes Iceberg V4 · Iceberg V4 on Spark</title>
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html" aria-current="page">Read & write</a>
+<a href="operations.html">SQL & procedures</a>
+<a href="community.html">Specification & community</a>
+<a href="review.html">Build & review</a>
+</nav></div></header>
+<main>
+<h1>How Spark reads and writes Iceberg V4</h1>
+<p class="lead">Follow a row from Spark SQL to the data file that holds it, then follow a second reader back to that same row. The change in V4 is which metadata files describe the rows a query can see.</p>
+<div class="toc"><a href="#write">Write a row</a> <a href="#read">Read a snapshot</a> <a href="#change">Change a row</a> <a href="review.html#run">Run the local example</a></div>
+<h2 id="write">Write a row</h2>
+<p>A table name points to a catalog entry. The catalog stores the location of the table’s current metadata. A snapshot identifies one committed version of the data and the deletes that apply to it. A manifest records which files belong to it. Rows themselves live in data files.</p>
+<pre><code>CREATE TABLE local.db.orders (id BIGINT, state STRING)
+USING iceberg TBLPROPERTIES ('format-version' = '4');
+INSERT INTO local.db.orders VALUES (5, 'open');</code></pre>
+<figure><figcaption>From SQL text to durable table state</figcaption><div class="diagram"><svg viewBox="0 0 870 187" role="img" aria-label="Spark sends file descriptors to the driver. The SDK writes the tree and commits through the catalog.">
+<title>Spark sends file descriptors to the driver. The SDK writes the tree and commits through the catalog.</title>
+<defs><marker id="tip187" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#587b70"/></marker></defs>
+<path d="M188 42 H215" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip187)"/>
+<path d="M396 42 H423" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip187)"/>
+<path d="M614 42 H650" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip187)"/>
+<path d="M755 73 V140 H618" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip187)"/>
+<path d="M428 140 H400" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip187)"/>
+<path d="M219 140 H192" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip187)"/>
+<g transform="translate(12,12)"><rect width="175" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">SQL statement</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">Spark driver</text></g>
+<g transform="translate(220,12)"><rect width="175" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Physical plan</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">DataSource V2</text></g>
+<g transform="translate(428,12)"><rect width="185" height="60" rx="8" fill="#d6e9de" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Executor tasks</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">write data or vectors</text></g>
+<g transform="translate(655,12)"><rect width="200" height="60" rx="8" fill="#d6e9de" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Task results</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">paths, stats, row counts</text></g>
+<g transform="translate(428,110)"><rect width="185" height="60" rx="8" fill="#f5e5c6" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Iceberg SDK</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">write root + metadata</text></g>
+<g transform="translate(220,110)"><rect width="175" height="60" rx="8" fill="#f5e5c6" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Catalog commit</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">swap metadata pointer</text></g>
+<g transform="translate(12,110)"><rect width="175" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Next reader</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">loads new snapshot</text></g>
+</svg></div></figure>
+<p>Spark resolves the name with <code>SparkCatalog</code>. A task writes a data file and sends its descriptor back to the driver. The driver passes descriptors to an Iceberg operation such as <code>AppendFiles</code>. The SDK assigns tracking metadata, writes a new root, then publishes the new metadata location through the catalog. An executor finishing its file leaves the old snapshot visible until that last step succeeds.</p>
+<h2 id="read">Read a snapshot</h2>
+<figure><figcaption>Inside one snapshot</figcaption><div class="diagram"><svg viewBox="0 0 880 263" role="img" aria-label="The catalog points to table JSON. A V4 root can track data directly, a native Parquet leaf or pre-upgrade Avro manifests.">
+<title>The catalog points to table JSON. A V4 root can track data directly, a native Parquet leaf or pre-upgrade Avro manifests.</title>
+<defs><marker id="tip263" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#587b70"/></marker></defs>
+<path d="M170 128 H196" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip263)"/>
+<path d="M355 128 H369 V42 H385" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip263)"/>
+<path d="M355 128 H385" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip263)"/>
+<path d="M355 128 H369 V214 H385" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip263)"/>
+<path d="M596 42 H635" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip263)"/>
+<path d="M596 128 H635" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip263)"/>
+<path d="M596 214 H635" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip263)"/>
+<g transform="translate(12,98)"><rect width="157" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Table metadata</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">snapshot and refs</text></g>
+<g transform="translate(201,98)"><rect width="153" height="60" rx="8" fill="#f5e5c6" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Parquet root</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">root-manifest</text></g>
+<g transform="translate(390,12)"><rect width="205" height="60" rx="8" fill="#d6e9de" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Direct data entry</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">partition, stats, tracking</text></g>
+<g transform="translate(390,98)"><rect width="205" height="60" rx="8" fill="#d6e9de" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">V4 leaf manifest</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">more tracked_file rows</text></g>
+<g transform="translate(390,184)"><rect width="205" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Earlier manifest</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">kept across upgrade</text></g>
+<g transform="translate(640,12)"><rect width="220" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Parquet data file</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">optional DV → Puffin range</text></g>
+<g transform="translate(640,98)"><rect width="220" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Other data files</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">each may have its own DV</text></g>
+<g transform="translate(640,184)"><rect width="220" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Data or delete files</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">legacy sequence rules</text></g>
+</svg></div></figure>
+<p>A query picks a snapshot, including for time travel. Its metadata selects the planning path. A snapshot from before an upgrade can still use a manifest list. A later snapshot can use a Parquet root containing direct data entries and references to older manifests. File-level statistics can rule out files. Spark still applies the row predicate to the rows it reads.</p>
+<p>A scan task describes one data file, a byte range, and the deletes to apply. For a colocated deletion vector (DV), the data entry identifies a byte range in a Puffin file. Its bitmap gives the positions to skip within that data file. A manifest DV instead hides entries in a leaf manifest. The two bitmaps address different files.</p>
+<p>The SQL metadata table <code>orders.snapshots</code> exposes the root or manifest-list path. Tables such as <code>files</code>, <code>entries</code> and <code>partitions</code> still depend on legacy manifest enumeration. For the working local example, the harness opens the root as ordinary Parquet using the committed path.</p>
+<h2 id="change">Change one row</h2>
+<figure><figcaption>Updating one row in a file</figcaption><div class="diagram"><svg viewBox="0 0 880 180" role="img" aria-label="Copy-on-write commits a replacement file. Merge-on-read attaches a deletion vector to the old file and adds the new row.">
+<title>Copy-on-write commits a replacement file. Merge-on-read attaches a deletion vector to the old file and adds the new row.</title>
+<defs><marker id="tip180" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#587b70"/></marker></defs>
+<path d="M176 90 H191 V42 H211" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip180)"/>
+<path d="M176 90 H191 V134 H211" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip180)"/>
+<path d="M409 42 H460" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip180)"/>
+<path d="M409 134 H460" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip180)"/>
+<path d="M654 42 H679 V90 H695" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip180)"/>
+<path d="M654 134 H679 V90 H695" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip180)"/>
+<g transform="translate(12,60)"><rect width="163" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">UPDATE id = 5</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">driver finds matches</text></g>
+<g transform="translate(216,12)"><rect width="192" height="60" rx="8" fill="#d6e9de" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Copy-on-write</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">read affected file</text></g>
+<g transform="translate(465,12)"><rect width="188" height="60" rx="8" fill="#d6e9de" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Write replacement</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">emit surviving rows</text></g>
+<g transform="translate(216,104)"><rect width="192" height="60" rx="8" fill="#f5e5c6" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Merge-on-read</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">record row position</text></g>
+<g transform="translate(465,104)"><rect width="188" height="60" rx="8" fill="#f5e5c6" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Write DV + new row</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">Puffin + data file</text></g>
+<g transform="translate(700,60)"><rect width="165" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">New snapshot</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">old root still valid</text></g>
+</svg></div></figure>
+<p>For copy-on-write, the driver validates the files read by the operation and replaces their references in the new snapshot. For merge-on-read, Spark can retain the data file, write the positions to hide, and append updated rows. The SDK must preserve the original file’s row IDs and combine an existing vector with new deletes. A retry reads the current parent and validates the operation again before publishing.</p>
+<h2 id="retry">When another writer commits first</h2>
+<figure><figcaption>Two drivers write from the same parent</figcaption><div class="diagram"><svg viewBox="0 0 880 185" role="img" aria-label="Drivers A and B read the same snapshot. After A publishes, B refreshes, compares intervening changes and either commits or fails.">
+<title>Drivers A and B read the same snapshot. After A publishes, B refreshes, compares intervening changes and either commits or fails.</title>
+<defs><marker id="tip185" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#587b70"/></marker></defs>
+<path d="M170 92 H200" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip185)"/>
+<path d="M376 92 H405" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip185)"/>
+<path d="M598 92 H619 V42 H645" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip185)"/>
+<path d="M598 92 H619 V140 H645" fill="none" stroke="#587b70" stroke-width="2" marker-end="url(#tip185)"/>
+<g transform="translate(12,62)"><rect width="157" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Snapshot 10</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">A and B both plan</text></g>
+<g transform="translate(205,62)"><rect width="170" height="60" rx="8" fill="#d6e9de" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">A publishes 11</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">catalog pointer moves</text></g>
+<g transform="translate(410,62)"><rect width="187" height="60" rx="8" fill="#f5e5c6" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">B refreshes</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">recheck read set</text></g>
+<g transform="translate(650,12)"><rect width="214" height="60" rx="8" fill="#d6e9de" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Disjoint files</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">commit using parent 11</text></g>
+<g transform="translate(650,110)"><rect width="214" height="60" rx="8" fill="#ffffff" stroke="#a6bcb0"/>
+<text x="13" y="26" font-family="Arial, sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Overlapping change</text>
+<text x="13" y="46" font-family="Arial, sans-serif" font-size="13" fill="#3a5555">fail conflict validation</text></g>
+</svg></div></figure>
+<p>Suppose two jobs update orders in different partitions. When the second driver retries, it checks what changed since its scan, including changes hidden inside legacy or native leaves. The checks depend on the operation and its isolation level. A conflicting delete vector can change which rows were visible even when the data file’s name stays the same. Unit tests exercise both disjoint and overlapping writes.</p>
+<div class="boxes"><section class="box"><h3>SQL reference</h3><p>Find an operation’s prerequisites, SDK path, and verification status.</p><a href="operations.html">Explore commands and procedures</a></section><section class="box"><h3>Review the implementation</h3><p>Build the runtime, repeat the SQL checks, and trace each local commit to its tests.</p><a href="review.html">Open the build and review guide</a></section></div>
+<p><a href="../../format/spec.md">Format specification</a> · <a href="../../core/src/main/java/org/apache/iceberg/SnapshotProducer.java">Snapshot commit path</a> · <a href="../../core/src/main/java/org/apache/iceberg/FilePlanner.java">V4 file planner</a></p>
+</main>
+<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · November 30, 2026</footer>
+</body>
+</html>

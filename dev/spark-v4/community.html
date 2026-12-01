@@ -1,0 +1,143 @@
+<!doctype html>
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Specification and parallel community work · Iceberg V4 on Spark</title>
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
+<a href="operations.html">SQL & procedures</a>
+<a href="community.html" aria-current="page">Specification & community</a>
+<a href="review.html">Build & review</a>
+</nav></div></header>
+<main>
+<h1>Specification and parallel community work</h1>
+<p class="lead">On November 30, 2026, upstream main described V4 as under active development. Individual changes already have community votes and merged specification text. The table below ties each feature to that evidence and to the behavior of this local branch.</p>
+<div class="toc"><a href="#features">Adopted changes</a> <a href="#parallel">Parallel proposals</a> <a href="#history">Implementation history</a></div>
+<h2 id="features">Changes already in the specification</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Feature</th><th scope="col">Format requirement</th><th scope="col">SDK and Spark coverage</th><th scope="col">Sources</th></tr></thead>
+<tbody>
+<tr><td>Adaptive metadata tree</td><td>A snapshot points to a Parquet root. Its entries can describe data or leaf manifests. Commit-specific changes and durable leaf masks serve different purposes.</td><td>Native reads, appends, file replacement, row deletes and mixed-history planning. Column overlays and encrypted native commits have capability checks.</td><td><a href="https://github.com/apache/iceberg/pull/16025">#16025</a> · <a href="https://lists.apache.org/thread/qch7jjnwb8pm49lt3h7lqfxj82hlg8ps">dev list</a></td></tr>
+<tr><td>Typed content statistics</td><td>Counts and bounds live in typed structs keyed by field ID. Missing statistics allow a file to remain a scan candidate.</td><td>Core projects stats for planning. The local notNaN fix keeps nested files with null parents. Local integration of projected geospatial bounds respects coordinate field IDs. Extra partition-derived bounds remain community work.</td><td><a href="https://github.com/apache/iceberg/pull/14234">#14234</a> · <a href="https://lists.apache.org/thread/q41g4h8oqbnjjppdf6ymyyzyq5515gjm">dev list</a></td></tr>
+<tr><td>File-level tight statistics</td><td>The flag describes whether bounds and counts describe the live file contents tightly. Deletes can make bounds conservative.</td><td>Changing a data DV clears tightness. Replacing an existing DV can restore rows, so the local writer drops old bounds that could exclude them. Missing bounds keep the file eligible for a scan.</td><td><a href="https://github.com/apache/iceberg/pull/18585">#18585</a> · <a href="https://lists.apache.org/thread/g7qvlhkt3kchgf7sgjdcr0z9sksbqgq6">dev list</a></td></tr>
+<tr><td>Stats-only derived fields</td><td>Table metadata can declare extra statistics with independent field IDs. Dropping their definitions during an ordinary commit changes what the stored stats mean.</td><td>Definitions round-trip on metadata updates. Rewriting an existing native tree with stats-only fields is guarded where preserving typed values is unavailable.</td><td><a href="https://github.com/apache/iceberg/pull/18405">#18405</a> · <a href="https://lists.apache.org/thread/d90t8lbgomb23d8dtllnncsbx27g69k3">dev list</a></td></tr>
+<tr><td>Relative locations</td><td>A URI scheme identifies an absolute reference. Resolve each relative reference against the table base, preserving separators. Pre-upgrade manifests retain their original path rules.</td><td>Reader, root writer and cleanup handle mixed references. The SQLite proof uses an explicit base. Catalog-supplied omitted locations and default relativization across every writer remain integration work.</td><td><a href="https://github.com/apache/iceberg/pull/15630">#15630</a> · <a href="https://lists.apache.org/thread/g9t1mcb7qzbrb3wh64mfg07txg54roro">dev list</a></td></tr>
+<tr><td>Equality-delete transition</td><td>New equality deletes are forbidden. Old ones still mask rows after an upgrade, including after a native append.</td><td>The old delete index applies file sequence and partition rules. New Spark MOR operations write colocated deletion vectors. Flink and Kafka equality-upsert workloads need additional integration.</td><td><a href="https://github.com/apache/iceberg/pull/17783">#17783</a> · <a href="https://lists.apache.org/thread/onbpbh3tmtorpd9zw6y6563k3krrxoly">dev list</a></td></tr>
+<tr><td>Snapshot timestamps</td><td>Each new V4 child must have a timestamp strictly later than its own parent. Diverging branches have independent parents.</td><td>The common producer computes the minimum timestamp from the selected parent on each attempt. Branch and historical reads are exercised.</td><td><a href="https://github.com/apache/iceberg/pull/16294">#16294</a> · <a href="https://lists.apache.org/thread/4fp65bnrh7k6x98yl2wgl931301jg25o">dev list</a></td></tr>
+<tr><td>FILE type</td><td>A file value describes inline or external content. It has rules for URI resolution and for its use in keys, sorting and partitioning.</td><td>Upstream Java type work is separate from end-to-end Spark encoding. The local SQL proof uses ordinary scalar types. FILE columns remain outside the demonstrated round trip.</td><td><a href="https://github.com/apache/iceberg/pull/17918">#17918</a> · <a href="https://lists.apache.org/thread/6b63cbcsf0l69z9hs6v9nc1gp4y96tlp">dev list</a></td></tr>
+<tr><td>Table constraints</td><td>Declarations belong to table metadata, validation statuses to individual snapshots. Writers must uphold enforced declarations on each attempt.</td><td>Metadata, key migration and snapshot status are handled. Adds or modifications requiring unchecked enforcement fail. Spark constraint creation and validation DDL remain separate work.</td><td><a href="https://github.com/apache/iceberg/pull/17822">#17822</a> · <a href="https://lists.apache.org/thread/k1zo93v0zq8f783hnswt1n29g5clzqyd">dev list</a></td></tr>
+<tr><td>Default value expressions</td><td>A write default can be a value expression that an engine must evaluate for a missing field. V3 literal defaults continue to have meaning.</td><td>Literal defaults keep the existing path. Metadata containing a function write default is rejected before a struct parser can silently turn it into an incorrect literal.</td><td><a href="https://github.com/apache/iceberg/pull/16777">#16777</a> · <a href="https://lists.apache.org/thread/h5jnk7l2op325x545hfnrpbo3qmh2ovo">dev list</a></td></tr>
+</tbody></table></div>
+<p><a href="../../format/spec.md">Pinned format specification, including Appendix E</a> · <a href="../../format/expressions-spec.md">Expression grammar</a> · <a href="https://github.com/apache/iceberg/milestone/58">V4 milestone</a></p>
+<h2 id="parallel">Parallel proposals and implementation reviews</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Area</th><th scope="col">Public reviews</th><th scope="col">Relationship to this branch</th></tr></thead>
+<tbody>
+<tr><td>Pre-upgrade leaves</td><td><a href="https://github.com/apache/iceberg/pull/19041">#19041</a></td><td>Integrated Anoop Johnson’s planner changes from 056b9c6. The local follow-ups cover legacy deletes, empty files and Spark time travel.</td></tr>
+<tr><td>Constraint model</td><td><a href="https://github.com/apache/iceberg/pull/18633">#18633</a> · <a href="https://github.com/apache/iceberg/pull/18776">#18776</a></td><td>Integrated Huaxin Gao’s fuller metadata proposal from 1f4a2dc. The other proposal overlaps the model and parser. Local guards and upgrade behavior layer on that shared contract.</td></tr>
+<tr><td>V4 statistics</td><td><a href="https://github.com/apache/iceberg/pull/19161">#19161</a> · <a href="https://github.com/apache/iceberg/pull/18925">#18925</a> · <a href="https://github.com/apache/iceberg/pull/19079">#19079</a></td><td>Integrated mhatipog’s nested notNaN fix from 64bebb159. Integrated Steven Wu’s geospatial projection from b533b1bf. Partition-derived source bounds remain active work.</td></tr>
+<tr><td>Change enumeration</td><td><a href="https://github.com/apache/iceberg/pull/18852">#18852</a> · <a href="https://github.com/apache/iceberg/pull/19129">#19129</a></td><td>Open changelog planning and writer refactoring may replace local validation or added-file iteration. Reconcile sequence, tombstone, manifest-replacement and branch semantics before combining.</td></tr>
+<tr><td>CDC and upserts</td><td><a href="https://github.com/apache/iceberg/pull/18993">#18993</a> · <a href="https://github.com/apache/iceberg/pull/18994">#18994</a> · <a href="https://github.com/apache/iceberg/pull/18003">#18003</a></td><td>Compare core equality-delete rejection, a Flink upsert guard and the Kafka Connect equality-to-vector converter. Keeping historical delete semantics is necessary for upgrades.</td></tr>
+<tr><td>Roots, encryption and paths</td><td><a href="https://github.com/apache/iceberg/pull/18652">#18652</a> · <a href="https://github.com/apache/iceberg/pull/18503">#18503</a> · <a href="https://github.com/apache/iceberg/pull/18924">#18924</a> · <a href="https://github.com/apache/iceberg/pull/18780">#18780</a> · <a href="https://github.com/apache/iceberg/pull/17642">#17642</a> · <a href="https://github.com/apache/iceberg/pull/18954">#18954</a></td><td>Independent proposals cover snapshot validation, encrypted roots, root size, catalog-supplied locations, and path canonicalization. The verification uses plaintext files and an explicit table base. On the rebased stack, each new V4 snapshot records its closed root’s byte length in <code>root-size-in-bytes</code>. Early PoC roots that omit it can still be read. The change follows Gábor Kaszab’s SDK proposal linked in this row.</td></tr>
+<tr><td>Data representation</td><td><a href="https://github.com/apache/iceberg/pull/18416">#18416</a> · <a href="https://github.com/apache/iceberg/pull/18526">#18526</a> · <a href="https://github.com/apache/iceberg/pull/19019">#19019</a> · <a href="https://github.com/apache/iceberg/pull/16425">#16425</a> · <a href="https://github.com/apache/iceberg/pull/16972">#16972</a></td><td>VECTOR, the last-updated timestamp, column updates and collations have their own specification or SDK work. The synchronized SDK has file timestamp tracking. Spark exposes <code>_row_id</code> and <code>_last_updated_sequence_number</code>. Reading <code>_last_updated_timestamp</code> through Spark remains pending.</td></tr>
+<tr><td>FILE and derived columns</td><td><a href="https://github.com/apache/iceberg/pull/18935">#18935</a> · <a href="https://github.com/apache/iceberg/issues/15923">#15923</a></td><td>Follow FILE integration and the wider derived-column discussion separately from ratified stats-only definitions.</td></tr>
+</tbody></table></div>
+<p>The November dev archive contained an active vote on recording root size and a separate vote on future ORC writes. The local branch uses the merged specification as its wire contract. <a href="https://lists.apache.org/thread/0sy2yr8x3tx1nljoqbngljro8opl3nf8">Root manifest size vote</a> · <a href="https://lists.apache.org/thread/38wlgf3jrkhs7hmgtnyr2b0bnxommrv6">ORC vote</a> · <a href="https://lists.apache.org/list.html?dev@iceberg.apache.org">Apache dev archive</a></p>
+<h2 id="history">How the SDK reached this point</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Layer</th><th scope="col">Merged changes to read in order</th></tr></thead>
+<tbody>
+<tr><td>Describe files and deletes</td><td><a href="https://github.com/apache/iceberg/pull/17928">#17928</a> · <a href="https://github.com/apache/iceberg/pull/17932">#17932</a> · <a href="https://github.com/apache/iceberg/pull/18021">#18021</a> introduced data-file DV access and manifest adaptation. <a href="https://github.com/apache/iceberg/pull/18171">#18171</a> · <a href="https://github.com/apache/iceberg/pull/18225">#18225</a> · <a href="https://github.com/apache/iceberg/pull/18248">#18248</a> added inheritance, row-ID assignment and manifest masks.</td></tr>
+<tr><td>Plan reads</td><td><a href="https://github.com/apache/iceberg/pull/17541">#17541</a> · <a href="https://github.com/apache/iceberg/pull/18740">#18740</a> · <a href="https://github.com/apache/iceberg/pull/18725">#18725</a> · <a href="https://github.com/apache/iceberg/pull/18884">#18884</a> introduced the planner, projected statistics, skipped empty leaves, and routed native snapshot scans into the planner.</td></tr>
+<tr><td>Write roots</td><td><a href="https://github.com/apache/iceberg/pull/18853">#18853</a> · <a href="https://github.com/apache/iceberg/pull/18984">#18984</a> · <a href="https://github.com/apache/iceberg/pull/19007">#19007</a> · <a href="https://github.com/apache/iceberg/pull/19030">#19030</a> added write wrappers, the root/leaf writer, manifest tests, and initial commits in the shared snapshot producer.</td></tr>
+<tr><td>Carry older tables forward</td><td><a href="https://github.com/apache/iceberg/pull/19076">#19076</a> · <a href="https://github.com/apache/iceberg/pull/19105">#19105</a> standardized file format spelling and assigned first row IDs to pre-V3 leaves. Local work starts from that state.</td></tr>
+</tbody></table></div>
+<details><summary>Inspect 58 upstream commits touching the V4 planner, writer and tracked-file implementation</summary>
+<p>This path history is pinned to <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">93b755334</a>. It includes refactors and reversions. The specification votes and the active PRs above cover work beyond those Java files.</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Commit</th><th scope="col">Upstream subject</th></tr></thead>
+<tbody>
+<tr><td><a href="https://github.com/apache/iceberg/commit/21153b1ff4b23bc2c362b14149c721ef363d0741">21153b1ff</a></td><td>Core: Assign first-row-id to pre-v3 manifests carried into v4 root (#19105)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/44b107ba52cf64e14cfd1f24926a20c51e61de5d">44b107ba5</a></td><td>API, Core: Write lowercase file format in V4 manifests (#19076)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/aae4f5919a794e02ce906e4229c452a3f7663459">aae4f5919</a></td><td>API, Core: Revert reading geo bounds as GeospatialBound (#18394) (#19070)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/76e9ed1663056af861d72db065ceea06ae21ff34">76e9ed166</a></td><td>Core: Implement minimal v4 writes in MergingSnapshotProducer (#19030)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/d73621648af88e7d50d25dbb72d42b9e1a26ecbb">d73621648</a></td><td>API, Core: Remove total byte statistics from ContentFile (#18875)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/5d4c8ce21703a8f007d7d76b92f35f5ef2b65f48">5d4c8ce21</a></td><td>Core: Remove unused v4 implementation, disable tests (#19021)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/bb8348b18fa21832048b5fb6873841ba1a8da57e">bb8348b18</a></td><td>Core: Add V4ManifestWriter tests for leaf manifests in the root (#19007)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/e10447250d41872e7f6c44a035b88c9490c2be43">e10447250</a></td><td>Core: Add V4ManifestWriter (#18984)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/38d82b9730ac18dddf1b7779546bfcca16520399">38d82b973</a></td><td>Core: Plan v4 root-manifest snapshots with the file planner (#18884)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/14690428f7a8c0e8f5f1fa04895b1380f371d717">14690428f</a></td><td>Core: Add v4 TrackedFile write wrappers for leaf and root manifests (#18853)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/e31ea5f39b3e7d4a536cad3a4dbdc16dcf1e1553">e31ea5f39</a></td><td>Core: Count total data manifests in v4 scan planning (#18905)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/c75374cb0e49c17eac133358776910112c153ff6">c75374cb0</a></td><td>Core: Add util to derive source column bounds from monotonic partition transforms (#18604)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/c136f05607c8a1e477ea307d34f42d5c024e53ef">c136f0560</a></td><td>API, Core: Implement v4 file-level tight_stats (#18598)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/94f318dc9949473c7f39faff98667a35823dca24">94f318dc9</a></td><td>Core: Scope V4ManifestReader row ID assignment to each iterator (#18795)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/b56b4bf9d6f3f4547fd3773e8fd78239869fad4b">b56b4bf9d</a></td><td>Core: Basic fields and schemas for column files (#16285)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/f5704ee94b62839d79d9caf38045a3275fd3b4f0">f5704ee94</a></td><td>Core: v4: Prune leaf manifests with no live files in FilePlanner (#18725)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/ebf2ff8a938177a6c37a165b4cc2543f15d9c4e1">ebf2ff8a9</a></td><td>Core: Support projecting content stats in the V4 file planner (#18740)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/ea47af380c0bf41a64fac858d0d89d1227db0418">ea47af380</a></td><td>Core: Read geometry and geography bounds as GeospatialBound (#18394)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/9303e4c89705f139290ae8c1266fb4485785e279">9303e4c89</a></td><td>Core: Add toString to root manifest file (#18612)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/7461b5047638fe07285a175a3e113e73fc5e19de">7461b5047</a></td><td>Core: Add V4 file planner (#17541)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/69972dbe395a4bce97868ac78361ca4a1940c44e">69972dbe3</a></td><td>Core: V4 write direction wrappers (#16936)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/140f4654bfcc90d3a728b74cff9f2fa8f92182d9">140f4654b</a></td><td>Core: Drop equality_ids from v4 TrackedFile (#18427)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/79bc69a51da6d95ccd6da6d46ef156c74e30b8cf">79bc69a51</a></td><td>API, Core, Parquet, Spark: Update avg_value_size_in_bytes to total_bytes (#18310)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/063a80a9a7427794890dae740c08521627100ee4">063a80a9a</a></td><td>Core: Move v4 format_version from tracked file to manifest info (#18418)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/d82bcd581145151e27e383205f9061a5f8b3bf5a">d82bcd581</a></td><td>Core: Rename v4 tracking dv_snapshot_id to modified_snapshot_id (#18417)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/c81a26185257cca14fdfaf7e9ff9d6db881a5939">c81a26185</a></td><td>Core: Project tracked-file partitions onto the resolved spec (#18108)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/729e650b9e0a9f706ea8bea795b3a6dfb58e306b">729e650b9</a></td><td>Core: Support manifest DVs in V4ManifestReader, remove includeAll (#18248)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/3957d26daa535eb5f03e101f1210ee234e978f9a">3957d26da</a></td><td>Core: Implement v4 first row ID assignment (#18225)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/17cf4b4a585a7a8801d15b328399141f5289bd7d">17cf4b4a5</a></td><td>Core: Add inheritance to V4ManifestReader (#18171)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/dec392570a88e45ac3a417a487dd72f9bdb629d5">dec392570</a></td><td>Core: Use ManifestBitmap for manifest deletion vector in ManifestInfo (#18138)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/b8b0805cafbb991ea738ef1307c5b4588d1e0497">b8b0805ca</a></td><td>Core: Implement stats filtering in V4ManifestReader (#18147)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/66fe2a3adaeba563fc9c3aff8121d6cb5ac37a83">66fe2a3ad</a></td><td>Core: Read content stats from v4 Manifest (#18109)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/f8ee9d21671615d1571434b7ec43043874efeb17">f8ee9d216</a></td><td>Core: Make tracked v4 file adapters serializable (#18031)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/3c07f187f229b7fb0b0f91cb4219a5a5edaf9c28">3c07f187f</a></td><td>API, Core: Read V4 manifests through ManifestFile (#18021)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/3a68b70bfb1e4ca6e9386271e262f48596cd6c44">3a68b70bf</a></td><td>API, Core: Add ManifestFile adapter for v4 tracked files (#17932)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/2cb92cec7c7cf68f670ca7d54487e17d98bded09">2cb92cec7</a></td><td>API, Core: Expose co-located deletion vector through DataFile (#17928)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/a001f40f0859e842eb0bd0dfbbab6321ff235f1b">a001f40f0</a></td><td>API, Core, Parquet: Carry avg value sizes for v4 content stats (#17451)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/375aa33d997292e90ed438caf01cbf1254776eb9">375aa33d9</a></td><td>Core: Preserve trailing slash on table location in V4 manifest reader (#17807)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/3b7e424fd628862528299303bf0a30ca13ae36a0">3b7e424fd</a></td><td>Core: Use TrackedFile constants for partition and content_stats fields (#17649)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/bce935c9e1860f5a37248135f2a537c0e7afca13">bce935c9e</a></td><td>Core: Always track null count in content stats, add evaluator (#17413)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/6938d2191f1a7fb93173b53d783144e2f7a0013a">6938d2191</a></td><td>Core: Resolve relative paths in V4 manifest reader (#17434)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/e0bf18cc0d109a6a4fe7605a2bec95c5f1290e70">e0bf18cc0</a></td><td>Core: Extend V4 DeletionVector with key_metadata field (#17438)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/1e325bd6cec4cb19536a5d2577723a3570c43983">1e325bd6c</a></td><td>Core: Add v4 manifest reader (#16958)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/ea5c1cddf2bebb7f65d19770520daf20a5ff84b3">ea5c1cddf</a></td><td>Core: present v4 ContentStats as legacy stat maps via ContentStatsBackedMap (#17322)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/100d0621b95fef392edd6c2f9ebd813b21685946">100d0621b</a></td><td>Core: Refactor ContentStats and FieldStats (#17159)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/34efd94f1cdad761cbbd56d692c48c65856afcfb">34efd94f1</a></td><td>Core: Make partition field in TrackedFile optional (#17000)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/6174dfa1e1825601384874d5a693b9219cf459e6">6174dfa1e</a></td><td>Revert &quot;Core: Migrate switch statements to switch expressions (#16881)&quot; (#16953)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/534c3fd9427b7037b5fa683d51b4dd5fc255c472">534c3fd94</a></td><td>Core: Migrate switch statements to switch expressions (#16881)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/9c57bb543567ce9b97aab13f21d927df2bbdac82">9c57bb543</a></td><td>Core: Add adapters from TrackedFile to DataFile, DeleteFile (#16100)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/6dca97059d3f87b2af76ac14ce1224aefd469d6d">6dca97059</a></td><td>Core: Adjust calculations for reserved field IDs (#16441)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/d2de290441b0dbaab7cb00e14cd446be6ef47120">d2de29044</a></td><td>Core: Align content stats fields with latest Spec changes (#16439)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/c6464040081ef6c578a59a08f9d668466486dd56">c64640400</a></td><td>Core: Refactor v4 struct builders to improve validation (#16408)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/f23da211bbe108a060df30c1f65684858aea0e8d">f23da211b</a></td><td>Core, Parquet: Allow for Writing Parquet/Avro Manifests in V4 (#15634)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/6869adba2b869150778ce42d288c85a614d18f86">6869adba2</a></td><td>Core: Add builders for v4 structs (#16092)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/8f611675e343c845c9df6e56718f1492aeb143e0">8f611675e</a></td><td>Validate manifest sequence numbers are equal during inheritance (#16091)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/52092cd1109cba1e2f0c87959775e5f883a2cfd0">52092cd11</a></td><td>Core: Add implementations of v4 TrackedFile interfaces (#15854)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/ffb095db0c5f0bf9962a89a13f0a1953c740d90a">ffb095db0</a></td><td>API, Core: Move stats classes to core as package-private (#15971)</td></tr>
+<tr><td><a href="https://github.com/apache/iceberg/commit/b38573dcfb4a5467a70c28573a2d39874718a2a1">b38573dcf</a></td><td>Core: Add basic classes for writing table format-version 4 (#13123)</td></tr>
+</tbody></table></div></details>
+</main>
+<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · November 30, 2026</footer>
+</body>
+</html>
