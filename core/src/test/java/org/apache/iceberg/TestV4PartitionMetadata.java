@@ -22,6 +22,7 @@ import static org.apache.iceberg.expressions.Expressions.bucket;
 import static org.apache.iceberg.expressions.Expressions.equal;
 import static org.apache.iceberg.types.Types.NestedField.required;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.IOException;
 import java.util.List;
@@ -120,6 +121,56 @@ class TestV4PartitionMetadata {
                 "record_count",
                 "file_count"))
         .containsExactly(List.of(0L, 1));
+  }
+
+  @Test
+  void plansIndividualBlobsFromASharedDeleteFile() throws IOException {
+    DataFile first = dataFile(1, 3);
+    DataFile second = dataFile(2, 3);
+    table.newAppend().appendFile(first).appendFile(second).commit();
+    long initial = table.currentSnapshot().snapshotId();
+    DeleteFile left = vector(first, 4);
+    DeleteFile right = vector(second, 32);
+    table.newRowDelta().addDeletes(left).addDeletes(right).commit();
+    Table deletes =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.POSITION_DELETES);
+    try (CloseableIterable<ScanTask> tasks = deletes.newBatchScan().planFiles()) {
+      assertThat(tasks)
+          .map(task -> ((PositionDeletesScanTask) task).file())
+          .extracting(
+              DeleteFile::location, DeleteFile::contentOffset, DeleteFile::referencedDataFile)
+          .containsExactlyInAnyOrder(
+              tuple(left.location(), left.contentOffset(), first.location()),
+              tuple(right.location(), right.contentOffset(), second.location()));
+    }
+
+    try (CloseableIterable<ScanTask> tasks =
+        deletes.newBatchScan().useSnapshot(initial).planFiles()) {
+      assertThat(tasks).isEmpty();
+    }
+  }
+
+  @Test
+  void filtersDeleteTasksOnBaseAndMetadataPartitions() throws IOException {
+    DataFile first = dataFile(1, 3);
+    DataFile second = dataFile(2, 3);
+    table.newAppend().appendFile(first).appendFile(second).commit();
+    table.newRowDelta().addDeletes(vector(first, 4)).addDeletes(vector(second, 32)).commit();
+    PositionDeletesTable.PositionDeletesBatchScan scan =
+        (PositionDeletesTable.PositionDeletesBatchScan)
+            MetadataTableUtils.createMetadataTableInstance(
+                    table, MetadataTableType.POSITION_DELETES)
+                .newBatchScan();
+    BatchScan one = scan.baseTableFilter(equal("id", 2));
+    try (CloseableIterable<ScanTask> tasks = one.planFiles()) {
+      assertThat(tasks)
+          .extracting(task -> ((PositionDeletesScanTask) task).file().referencedDataFile())
+          .containsExactly(second.location());
+    }
+
+    try (CloseableIterable<ScanTask> tasks = one.filter(equal("partition.id", 1)).planFiles()) {
+      assertThat(tasks).isEmpty();
+    }
   }
 
   private static List<List<Object>> rows(TableScan initial, String... fields) throws IOException {

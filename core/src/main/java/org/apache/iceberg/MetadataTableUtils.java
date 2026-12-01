@@ -19,31 +19,10 @@
 package org.apache.iceberg;
 
 import java.util.Locale;
-import java.util.Set;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.NoSuchTableException;
-import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 
 public class MetadataTableUtils {
-  private static final int MIN_FORMAT_VERSION_WITH_ROOT_MANIFESTS = 4;
-  private static final Set<MetadataTableType> V4_TABLES =
-      Sets.immutableEnumSet(
-          MetadataTableType.PARTITIONS,
-          MetadataTableType.MANIFESTS,
-          MetadataTableType.ALL_MANIFESTS,
-          MetadataTableType.ENTRIES,
-          MetadataTableType.ALL_ENTRIES,
-          MetadataTableType.FILES,
-          MetadataTableType.DATA_FILES,
-          MetadataTableType.DELETE_FILES,
-          MetadataTableType.ALL_FILES,
-          MetadataTableType.ALL_DATA_FILES,
-          MetadataTableType.ALL_DELETE_FILES,
-          MetadataTableType.HISTORY,
-          MetadataTableType.SNAPSHOTS,
-          MetadataTableType.METADATA_LOG_ENTRIES,
-          MetadataTableType.REFS);
-
   private MetadataTableUtils() {}
 
   public static boolean hasMetadataTableName(TableIdentifier identifier) {
@@ -76,18 +55,6 @@ public class MetadataTableUtils {
 
   private static Table createMetadataTableInstance(
       Table baseTable, String metadataTableName, MetadataTableType type) {
-    if (!V4_TABLES.contains(type)) {
-      TableMetadata metadata = ((BaseTable) baseTable).operations().current();
-      if (metadata.formatVersion() >= MIN_FORMAT_VERSION_WITH_ROOT_MANIFESTS
-          && metadata.snapshots().stream()
-              .anyMatch(snapshot -> snapshot.rootManifestLocation() != null)) {
-        throw new UnsupportedOperationException(
-            String.format(
-                "Metadata tables are not supported for tables with v4 root manifests: %s",
-                metadataTableName));
-      }
-    }
-
     switch (type) {
       case ENTRIES:
         return new ManifestEntriesTable(baseTable, metadataTableName);
