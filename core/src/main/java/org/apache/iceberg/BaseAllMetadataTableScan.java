@@ -20,13 +20,16 @@ package org.apache.iceberg;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import org.apache.iceberg.events.Listeners;
 import org.apache.iceberg.events.ScanEvent;
 import org.apache.iceberg.expressions.ExpressionUtil;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.relocated.com.google.common.base.Function;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
+import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.util.ParallelIterable;
 import org.slf4j.Logger;
@@ -71,9 +74,30 @@ abstract class BaseAllMetadataTableScan extends BaseMetadataTableScan {
     return doPlanFiles();
   }
 
+  CloseableIterable<FileScanTask> withRootTasks(
+      CloseableIterable<FileScanTask> legacy, Iterable<ManifestFile> legacyManifests) {
+    Set<V4MetadataEntries.LeafState> seen = Sets.newHashSet();
+    legacyManifests.forEach(manifest -> seen.add(V4MetadataEntries.LeafState.of(manifest, null)));
+    List<FileScanTask> tasks = Lists.newArrayList();
+    for (Snapshot snap : table().snapshots()) {
+      if (snap.rootManifestLocation() != null) {
+        tasks.add(
+            V4MetadataReadTask.of(
+                table(),
+                snap,
+                tableType(),
+                schema(),
+                context(),
+                V4MetadataEntries.repeatedLeaves(table(), snap, seen)));
+      }
+    }
+    return CloseableIterable.concat(List.of(legacy, CloseableIterable.of(tasks)));
+  }
+
   protected CloseableIterable<ManifestFile> reachableManifests(
       Function<Snapshot, Iterable<ManifestFile>> toManifests) {
-    Iterable<Snapshot> snapshots = table().snapshots();
+    Iterable<Snapshot> snapshots =
+        Iterables.filter(table().snapshots(), snap -> snap.rootManifestLocation() == null);
     Iterable<Iterable<ManifestFile>> manifestIterables =
         Iterables.transform(snapshots, toManifests);
 

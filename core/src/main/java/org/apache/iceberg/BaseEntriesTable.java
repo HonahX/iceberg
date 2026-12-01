@@ -59,7 +59,11 @@ abstract class BaseEntriesTable extends BaseMetadataTable {
       schema = TypeUtil.selectNot(schema, Sets.newHashSet(DataFile.PARTITION_ID));
     }
 
-    return TypeUtil.join(schema, MetricsUtil.readableMetricsSchema(table().schema(), schema));
+    Schema result =
+        TypeUtil.join(schema, MetricsUtil.readableMetricsSchema(table().schema(), schema));
+    return TableUtil.formatVersion(table()) >= 4
+        ? TypeUtil.join(result, new Schema(Tracking.MODIFIED_SNAPSHOT_ID))
+        : result;
   }
 
   static CloseableIterable<FileScanTask> planFiles(
@@ -374,7 +378,8 @@ abstract class BaseEntriesTable extends BaseMetadataTable {
 
     private StructProjection structProjection(Schema projectedSchema) {
       Schema manifestEntrySchema = ManifestEntry.wrapFileSchema(fileProjection.asStruct());
-      return StructProjection.create(manifestEntrySchema, projectedSchema);
+      return StructProjection.createAllowMissing(
+          manifestEntrySchema.asStruct(), projectedSchema.asStruct());
     }
 
     /**

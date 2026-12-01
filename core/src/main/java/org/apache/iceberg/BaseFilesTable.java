@@ -102,6 +102,10 @@ abstract class BaseFilesTable extends BaseMetadataTable {
 
     @Override
     protected CloseableIterable<FileScanTask> doPlanFiles() {
+      if (snapshot().rootManifestLocation() != null) {
+        return CloseableIterable.withNoopClose(
+            V4MetadataReadTask.of(table(), snapshot(), tableType(), schema(), context()));
+      }
       return BaseFilesTable.planFiles(table(), manifests(), tableSchema(), schema(), context());
     }
   }
@@ -122,7 +126,9 @@ abstract class BaseFilesTable extends BaseMetadataTable {
 
     @Override
     protected CloseableIterable<FileScanTask> doPlanFiles() {
-      return BaseFilesTable.planFiles(table(), manifests(), tableSchema(), schema(), context());
+      CloseableIterable<ManifestFile> legacy = manifests();
+      return withRootTasks(
+          BaseFilesTable.planFiles(table(), legacy, tableSchema(), schema(), context()), legacy);
     }
   }
 
