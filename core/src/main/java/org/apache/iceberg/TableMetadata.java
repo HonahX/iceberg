@@ -273,6 +273,7 @@ public class TableMetadata implements Serializable {
   private final List<EncryptedKey> encryptionKeys;
   private final List<Constraint> constraints;
   private final int lastConstraintId;
+  private final String statsFieldsJson;
   private SerializableSupplier<List<Snapshot>> snapshotsSupplier;
   private volatile List<Snapshot> snapshots;
   private volatile Map<Long, Snapshot> snapshotsById;
@@ -308,6 +309,7 @@ public class TableMetadata implements Serializable {
       List<EncryptedKey> encryptionKeys,
       List<Constraint> constraints,
       int lastConstraintId,
+      String statsFieldsJson,
       List<MetadataUpdate> changes) {
     Preconditions.checkArgument(
         specs != null && !specs.isEmpty(), "Partition specs cannot be null or empty");
@@ -362,6 +364,7 @@ public class TableMetadata implements Serializable {
     this.snapshotLog = snapshotLog;
     this.previousFiles = previousFiles;
     this.encryptionKeys = encryptionKeys;
+    this.statsFieldsJson = statsFieldsJson;
     this.constraints = ImmutableList.copyOf(constraints);
     this.lastConstraintId = lastConstraintId;
 
@@ -598,6 +601,10 @@ public class TableMetadata implements Serializable {
 
   public List<EncryptedKey> encryptionKeys() {
     return encryptionKeys;
+  }
+
+  String statsFieldsJson() {
+    return statsFieldsJson;
   }
 
   public List<Constraint> constraints() {
@@ -1709,6 +1716,7 @@ public class TableMetadata implements Serializable {
           ImmutableList.copyOf(encryptionKeys),
           ImmutableList.copyOf(constraints),
           lastConstraintId,
+          base != null ? base.statsFieldsJson() : null,
           discardChanges ? ImmutableList.of() : ImmutableList.copyOf(changes));
     }
 

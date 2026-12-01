@@ -158,6 +158,7 @@ public class RewriteTablePathUtil {
         metadata.encryptionKeys(),
         metadata.constraints(),
         metadata.lastConstraintId(),
+        metadata.statsFieldsJson(),
         metadata.changes());
   }
 

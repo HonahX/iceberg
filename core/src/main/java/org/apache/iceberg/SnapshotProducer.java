@@ -369,6 +369,11 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
 
     long sequenceNumber = base.nextSequenceNumber();
 
+    ValidationException.check(
+        parentSnapshot == null
+            || parentSnapshot.rootManifestLocation() == null
+            || base.statsFieldsJson() == null,
+        "Cannot rewrite a root manifest with stats-only fields");
     Map<Integer, ConstraintStatus> constraintStatuses = newConstraintStatuses(parentSnapshot);
     runValidations(parentSnapshot);
 
