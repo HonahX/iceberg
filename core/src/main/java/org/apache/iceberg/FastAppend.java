@@ -147,7 +147,7 @@ class FastAppend extends SnapshotProducer<AppendFiles> implements AppendFiles {
   @Override
   protected NewSnapshotMetadata writeRootManifest(
       TableMetadata base, Snapshot parent, long sequenceNumber) {
-    RootManifestProducer producer = new RootManifestProducer(ops(), snapshotId());
+    RootManifestProducer producer = newRootManifestProducer();
     for (DataFile file : Iterables.concat(newDataFilesBySpec.values())) {
       producer.appendFile(file);
     }

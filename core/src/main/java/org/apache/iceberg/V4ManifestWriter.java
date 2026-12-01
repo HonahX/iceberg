@@ -29,7 +29,6 @@ import org.apache.iceberg.io.FileAppender;
 import org.apache.iceberg.io.OutputFile;
 import org.apache.iceberg.mumbling.MumblingBitmaps;
 import org.apache.iceberg.mumbling.MutableBitmap;
-import org.apache.iceberg.relocated.com.google.common.annotations.VisibleForTesting;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.types.Types;
 
@@ -115,9 +114,8 @@ abstract class V4ManifestWriter implements Closeable {
     this.writer = newAppender(this.output, fileMetadata, writerProperties);
   }
 
-  protected abstract StructLike prepare(TrackedFile file, Tracking tracking);
+  protected abstract StructLike prepare(TrackedFile file, Tracking tracking, long rowsToAssign);
 
-  @VisibleForTesting
   long assignedRowIds() {
     return unassignedRows;
   }
@@ -270,7 +268,20 @@ abstract class V4ManifestWriter implements Closeable {
   }
 
   private void write(TrackedFile file, Tracking tracking) {
-    writer.add(prepare(file, tracking));
+    write(file, tracking, tracking.firstRowId() == null ? rowsToAssign(file) : 0L);
+  }
+
+  void appendLeaf(TrackedFile manifest, long rowsToAssign) {
+    Preconditions.checkArgument(
+        manifest.contentType() == FileContent.DATA_MANIFEST,
+        "Cannot append a non-data manifest: %s",
+        manifest.location());
+    write(manifest, TrackingBuilder.added(snapshotId).build(), rowsToAssign);
+  }
+
+  private void write(TrackedFile file, Tracking tracking, long rowsToAssign) {
+    writer.add(prepare(file, tracking, rowsToAssign));
+    this.unassignedRows += rowsToAssign;
 
     if (recordCount == 0) {
       this.commonSpecId = file.specId();
@@ -295,10 +306,6 @@ abstract class V4ManifestWriter implements Closeable {
   private void updateManifestInfo(TrackedFile file, Tracking tracking) {
     if (hasLiveSequenceNumber(file, tracking)) {
       updateMinSequenceNumber(tracking.dataSequenceNumber());
-    }
-
-    if (tracking.firstRowId() == null) {
-      this.unassignedRows += rowsToAssign(file);
     }
 
     switch (tracking.status()) {
@@ -392,7 +399,7 @@ abstract class V4ManifestWriter implements Closeable {
     }
 
     @Override
-    protected StructLike prepare(TrackedFile file, Tracking tracking) {
+    protected StructLike prepare(TrackedFile file, Tracking tracking, long rowsToAssign) {
       // TODO: update aggregate metrics in addition to ManifestInfo stats
       return wrapper.wrap(file, tracking);
     }
@@ -438,14 +445,14 @@ abstract class V4ManifestWriter implements Closeable {
     }
 
     @Override
-    protected StructLike prepare(TrackedFile file, Tracking tracking) {
+    protected StructLike prepare(TrackedFile file, Tracking tracking, long rowsToAssign) {
       if (hasFirstRowId(tracking) || isDeletes(file.contentType())) {
         // no first-row-id assignment is needed
         return wrapper.wrap(file, tracking, null);
       } else {
         // assign first-row-id and update the next ID
         wrapper.wrap(file, tracking, nextRowId);
-        this.nextRowId += rowsToAssign(file);
+        this.nextRowId += rowsToAssign;
         return wrapper;
       }
     }
