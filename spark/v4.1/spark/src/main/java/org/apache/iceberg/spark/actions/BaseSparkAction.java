@@ -22,6 +22,8 @@ import static org.apache.iceberg.MetadataTableType.ALL_MANIFESTS;
 import static org.apache.spark.sql.functions.col;
 import static org.apache.spark.sql.functions.lit;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
@@ -43,12 +45,14 @@ import org.apache.iceberg.ManifestFiles;
 import org.apache.iceberg.MetadataTableType;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.ReachableFileUtil;
+import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.StaticTableOperations;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.exceptions.NotFoundException;
 import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.io.BulkDeletionFailureException;
+import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.CloseableIterator;
 import org.apache.iceberg.io.ClosingIterator;
 import org.apache.iceberg.io.FileIO;
@@ -65,15 +69,20 @@ import org.apache.iceberg.spark.JobGroupInfo;
 import org.apache.iceberg.spark.JobGroupUtils;
 import org.apache.iceberg.spark.SparkTableUtil;
 import org.apache.iceberg.spark.source.SerializableTableWithSize;
+import org.apache.iceberg.util.Pair;
 import org.apache.iceberg.util.PropertyUtil;
 import org.apache.iceberg.util.Tasks;
+import org.apache.spark.TaskContext;
 import org.apache.spark.api.java.JavaSparkContext;
 import org.apache.spark.api.java.function.FlatMapFunction;
+import org.apache.spark.api.java.function.MapPartitionsFunction;
 import org.apache.spark.broadcast.Broadcast;
 import org.apache.spark.sql.Column;
 import org.apache.spark.sql.Dataset;
+import org.apache.spark.sql.Encoders;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.util.TaskCompletionListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -162,6 +171,52 @@ abstract class BaseSparkAction<ThisT> {
   protected Table newStaticTable(String metadataFileLocation, FileIO io) {
     StaticTableOperations ops = new StaticTableOperations(metadataFileLocation, io);
     return new BaseTable(ops, metadataFileLocation);
+  }
+
+  protected Dataset<FileInfo> snapshotFileDS(Table table, Set<Long> snapshotIds, boolean expired) {
+    List<Long> ids = Lists.newArrayList();
+    for (Snapshot snapshot : table.snapshots()) {
+      if (snapshotIds == null || snapshotIds.contains(snapshot.snapshotId())) {
+        ids.add(snapshot.snapshotId());
+      }
+    }
+    Broadcast<Table> broadcast = broadcastTable(table);
+    return spark
+        .createDataset(ids, Encoders.LONG())
+        .mapPartitions(
+            (MapPartitionsFunction<Long, FileInfo>)
+                partition -> {
+                  Table staticTable = broadcast.value();
+                  CloseableIterable<Pair<String, FileContent>> files =
+                      CloseableIterable.concat(
+                          () ->
+                              Iterators.transform(
+                                  partition,
+                                  id ->
+                                      ReachableFileUtil.filesForExpiration(
+                                          staticTable, staticTable.snapshot(id), expired)));
+                  TaskContext.get()
+                      .addTaskCompletionListener(
+                          (TaskCompletionListener)
+                              ctx -> {
+                                try {
+                                  files.close();
+                                } catch (IOException e) {
+                                  throw new UncheckedIOException(e);
+                                }
+                              });
+                  return Iterators.transform(
+                      files.iterator(),
+                      file -> {
+                        FileContent type = file.second();
+                        return new FileInfo(
+                            file.first(),
+                            type == FileContent.DATA_MANIFEST || type == FileContent.DELETE_MANIFEST
+                                ? MANIFEST
+                                : type.name());
+                      });
+                },
+            FileInfo.ENCODER);
   }
 
   protected Dataset<FileInfo> contentFileDS(Table table) {
