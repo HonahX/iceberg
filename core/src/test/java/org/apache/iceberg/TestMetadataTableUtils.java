@@ -20,9 +20,14 @@ package org.apache.iceberg;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.File;
+import java.io.IOException;
+import org.apache.iceberg.hadoop.HadoopTables;
+import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableMap;
+import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -76,6 +81,34 @@ class TestMetadataTableUtils {
         MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.SNAPSHOTS);
 
     assertThat(snapshotsTable).isInstanceOf(SnapshotsTable.class);
+  }
+
+  @Test
+  void snapshotsExposeTheManifestLocationForEachFormat() throws IOException {
+    Table table =
+        new HadoopTables()
+            .create(
+                TestBase.SCHEMA,
+                TestBase.SPEC,
+                ImmutableMap.of(TableProperties.FORMAT_VERSION, "3"),
+                tableDir.toURI().toString());
+    table.newAppend().appendFile(TestBase.FILE_A).commit();
+    Snapshot legacy = table.currentSnapshot();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newAppend().appendFile(TestBase.FILE_B).commit();
+    Snapshot nativeSnapshot = table.currentSnapshot();
+
+    Table snapshots =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.SNAPSHOTS);
+    TableScan scan = snapshots.newScan().select("manifest_list", "root_manifest");
+    try (CloseableIterable<FileScanTask> tasks = scan.planFiles();
+        CloseableIterable<StructLike> rows = Iterables.getOnlyElement(tasks).asDataTask().rows()) {
+      assertThat(rows)
+          .extracting(row -> row.get(0, String.class), row -> row.get(1, String.class))
+          .containsExactlyInAnyOrder(
+              tuple(legacy.manifestListLocation(), null),
+              tuple(null, nativeSnapshot.rootManifestLocation()));
+    }
   }
 
   private Table upgradedV4Table() {
