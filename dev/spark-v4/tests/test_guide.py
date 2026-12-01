@@ -21,6 +21,7 @@ import ast
 import re
 import subprocess
 import unittest
+from graphlib import TopologicalSorter
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -38,6 +39,10 @@ class GuidePage(HTMLParser):
         self.anchors = []
         self.navigation = {}
         self.details = []
+        self.detail_anchors = {}
+        self.row_links = {}
+        self.row = None
+        self.cell = None
         self.in_nav = False
         self.text = None
         self.feed(path.read_text(encoding="utf-8"))
@@ -47,6 +52,13 @@ class GuidePage(HTMLParser):
         attrs = dict(attrs)
         if "id" in attrs:
             self.anchors.append(attrs["id"])
+        if tag == "tr" and attrs.get("id", "").startswith(("op-", "cap-")):
+            self.row = self.row_links.setdefault(attrs["id"], {})
+        if tag in ("td", "th") and self.row is not None:
+            self.cell = attrs.get("class", "").split()
+        if tag == "a" and self.cell is not None:
+            for group in self.cell or [""]:
+                self.row.setdefault(group, []).append(attrs["href"])
         for name in ("href", "src"):
             if name in attrs:
                 self.links.append(attrs[name])
@@ -59,8 +71,14 @@ class GuidePage(HTMLParser):
         if tag == "details":
             self.text = []
             self.details.append((attrs.get("id"), self.text))
+        if self.text is not None and "id" in attrs:
+            self.detail_anchors[attrs["id"]] = self.text
 
     def handle_endtag(self, tag):
+        if tag in ("td", "th"):
+            self.cell = None
+        if tag == "tr":
+            self.row = None
         if tag == "nav":
             self.in_nav = False
         if tag == "details":
@@ -108,6 +126,16 @@ def module(path):
     if path.parts[0] in {"spark", "flink"}:
         return "/".join(path.parts[:2])
     return path.parts[0]
+
+
+def harness_cases():
+    harness = ast.parse((REPO / "dev/spark-v4-e2e.py").read_text(encoding="utf-8"))
+    return next(
+        set(ast.literal_eval(node.value))
+        for node in ast.walk(harness)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "choices" for t in node.targets)
+    )
 
 
 class TestGuide(unittest.TestCase):
@@ -164,19 +192,12 @@ class TestGuide(unittest.TestCase):
 
     def test_native_guide_examples_match_the_runtime_harness(self):
         page = (GUIDE / "native-metadata.html").read_text(encoding="utf-8")
-        harness = ast.parse((REPO / "dev/spark-v4-e2e.py").read_text(encoding="utf-8"))
-        cases = next(
-            ast.literal_eval(node.value)
-            for node in ast.walk(harness)
-            if isinstance(node, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "choices" for t in node.targets)
-        )
         examples = re.findall(r"--case ([a-z-]+)", page)
         self.assertCountEqual(
             examples,
             ["adaptive-appends", "metadata-tables", "expiration", "shared-vectors"],
         )
-        self.assertFalse(set(examples) - set(cases))
+        self.assertFalse(set(examples) - harness_cases())
         for section in ("vectors", "append", "tables", "expire"):
             self.assertIn(section, GuidePage(GUIDE / "native-metadata.html").anchors)
         for title in re.findall(r'<svg[^>]* aria-labelledby="([^"]+)"', page):
@@ -194,6 +215,83 @@ class TestGuide(unittest.TestCase):
         section = page.split('id="tables"', 1)[1].split("</tbody>", 1)[0]
         documented = set(re.findall(r"<code>([a-z_]+)</code>", section))
         self.assertEqual(names - independent, documented)
+
+    def test_operations_reach_all_capabilities_and_local_commits(self):
+        rows = GuidePage(GUIDE / "commit-map.html").row_links
+        capabilities = {name for name in rows if name.startswith("cap-")}
+        operations = {name for name in rows if name.startswith("op-")}
+        self.assertTrue(operations)
+        self.assertTrue(capabilities)
+
+        def linked_capabilities(name, *columns):
+            return {
+                link[1:]
+                for column in columns
+                for link in rows[name].get(column, [])
+                if link.startswith("#cap-")
+            }
+
+        dependencies = {
+            name: linked_capabilities(name, "depends") for name in capabilities
+        }
+        self.assertEqual(
+            linked_capabilities("op-basic", "basis"),
+            {"cap-catalog", "cap-append", "cap-read"},
+        )
+        self.assertIn(
+            "cap-old-deletes", linked_capabilities("op-select", "conditional")
+        )
+        self.assertIn("cap-expire", dependencies["cap-expire-sql"])
+        self.assertIn("cap-incremental", dependencies["cap-stream"])
+        reached = set().union(
+            *(linked_capabilities(op, "basis", "conditional") for op in operations)
+        )
+        self.assertLessEqual(reached.union(*dependencies.values()), capabilities)
+        for name in reversed(tuple(TopologicalSorter(dependencies).static_order())):
+            if name in reached:
+                reached.update(dependencies[name])
+        self.assertEqual(reached, capabilities, "Unreachable capability")
+
+        drafts = {
+            anchor
+            for anchor in GuidePage(GUIDE / "review.html").detail_anchors
+            if anchor.startswith("patch-")
+        }
+        linked = {
+            link.split("#", 1)[1]
+            for name in capabilities
+            for links in rows[name].values()
+            for link in links
+            if link.startswith("review.html#patch-")
+        }
+        self.assertTrue(drafts)
+        self.assertEqual(linked, drafts)
+
+    def test_overview_edges_follow_documented_dependencies(self):
+        path = GUIDE / "commit-map.html"
+        rows = GuidePage(path).row_links
+        edges = re.findall(r'data-from="([^"]+)" data-to="([^"]+)"', path.read_text())
+        self.assertTrue(edges)
+        for source, target in edges:
+            with self.subTest(source=source, target=target):
+                column = "basis" if target.startswith("op-") else "depends"
+                self.assertIn("#" + source, rows[target][column])
+
+    def test_commit_map_indexes_all_spark_procedures(self):
+        links = GuidePage(GUIDE / "commit-map.html").links
+        self.assertCountEqual(
+            [
+                link.removeprefix("operations.html#")
+                for link in links
+                if link.startswith("operations.html#")
+            ],
+            spark_procedures().keys(),
+        )
+
+    def test_commit_map_scenarios_match_the_runtime_harness(self):
+        page = (GUIDE / "commit-map.html").read_text(encoding="utf-8")
+        examples = set(re.findall(r"--case\s+([\w-]+)", page))
+        self.assertEqual(examples, harness_cases())
 
     def test_each_implementation_commit_has_a_draft_and_tests(self):
         review = GUIDE / "review.html"
@@ -218,6 +316,7 @@ class TestGuide(unittest.TestCase):
             if parsed:
                 title, sha = parsed.groups()
                 self.assertNotIn(title, drafts)
+                self.assertIs(page.detail_anchors.get("patch-" + sha[:9]), parts)
                 drafts[title] = (sha, "\n".join(lines[1:]))
 
         reviewed = []
