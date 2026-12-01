@@ -27,6 +27,7 @@
 <body>
 <header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
 <a href="operations.html" aria-current="page">SQL & procedures</a>
+<a href="native-metadata.html">Manifests &amp; retention</a>
 <a href="community.html">Specification & community</a>
 <a href="review.html">Build & review</a>
 </nav></div></header>
@@ -78,6 +79,7 @@ DELETE FROM local.db.orders WHERE id = 6;
 SELECT snapshot_id, operation, root_manifest FROM local.db.orders.snapshots;
 CALL local.system.ancestors_of('db.orders');</code></pre>
 <p>To compare write strategies, create separate tables with the three row-level properties <code>write.delete.mode</code>, <code>write.update.mode</code>, and <code>write.merge.mode</code> all set to <code>copy-on-write</code> or <code>merge-on-read</code>. Under merge-on-read, inspect the file descriptor’s deletion vector after updating a row in a file with multiple rows.</p></details>
+<p>For the unit of a row in each file, entry, partition and position-delete view, see the <a href="native-metadata.html#tables">metadata table guide</a>.</p>
 <h2 id="procedures">The Spark 4.1 procedure registry</h2>
 <p>Use <code>CALL catalog.system.procedure(...)</code>. Spark 4.x has native procedure resolution. The demo loads Iceberg’s extensions for the complete SQL session. Supply arguments by name or by position within a call. Expand a name for its arguments and V4 behavior.</p>
 <details id="rollback_to_snapshot"><summary><code>rollback_to_snapshot</code></summary>
@@ -102,21 +104,21 @@ CALL local.system.ancestors_of('db.orders');</code></pre>
 <p>Find a staged snapshot by its unique WAP ID. Publishing delegates to cherry-pick and inherits its replay requirements.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>wap_id</code> (required)</p>
 <p><strong>Conditional on cherry-pick.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/PublishChangesProcedure.java">Procedure source</a></p></details><details id="expire_snapshots"><summary><code>expire_snapshots</code></summary>
-<p>File cleanup needs the full retained and expired trees, including shared Puffin files. The Spark action explicitly rejects tables with any retained native root before expiration.</p>
+<p>Expire the selected snapshots and compare physical file paths across expired and retained trees. A retained branch or tag can protect an old leaf or a shared Puffin container.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>older_than</code>, <code>retain_last</code>, <code>max_concurrent_deletes</code>, <code>stream_results</code>, <code>snapshot_ids</code>, <code>clean_expired_metadata</code></p>
-<p><strong>Guarded by the Spark action.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/ExpireSnapshotsProcedure.java">Procedure source</a></p></details><details id="remove_orphan_files"><summary><code>remove_orphan_files</code></summary>
-<p>Compare candidate locations to all referenced content and metadata across snapshots. The implementation uses all-files and all-manifests tables.</p>
+<p><strong>Native roots, shared files and retained tags are covered by cleanup tests.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/ExpireSnapshotsProcedure.java">Procedure source</a></p></details><details id="remove_orphan_files"><summary><code>remove_orphan_files</code></summary>
+<p>Compare candidate locations with every reachable physical path. For native roots the action traverses the retained trees, including manifests and Puffin containers. Use dry_run to inspect candidates.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>older_than</code>, <code>location</code>, <code>dry_run</code>, <code>max_concurrent_deletes</code>, <code>file_list_view</code>, <code>equal_schemes</code>, <code>equal_authorities</code>, <code>prefix_mismatch_mode</code>, <code>prefix_listing</code>, <code>stream_results</code></p>
-<p><strong>Guarded metadata tables.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RemoveOrphanFilesProcedure.java">Procedure source</a></p></details><details id="rewrite_data_files"><summary><code>rewrite_data_files</code></summary>
+<p><strong>Covered by Spark action tests and the local expiration scenario.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RemoveOrphanFilesProcedure.java">Procedure source</a></p></details><details id="rewrite_data_files"><summary><code>rewrite_data_files</code></summary>
 <p>Bin-pack or sort small data files, preserve logical rows and commit a RewriteFiles replacement. Existing deletes and row lineage must remain valid.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>strategy</code>, <code>sort_order</code>, <code>options</code>, <code>where</code>, <code>branch</code></p>
 <p><strong>Verified in SQL with bin-pack compaction, a fresh reader and historical reads.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RewriteDataFilesProcedure.java">Procedure source</a></p></details><details id="rewrite_manifests"><summary><code>rewrite_manifests</code></summary>
 <p>Regroup manifest entries without rewriting table data. A V4 implementation must handle mixed-spec leaves, direct root entries and both manifest bitmaps.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>use_caching</code>, <code>spec_id</code>, <code>sort_by</code></p>
 <p><strong>Legacy manifest action. Native-root rewriting remains a separate operation.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RewriteManifestsProcedure.java">Procedure source</a></p></details><details id="rewrite_position_delete_files"><summary><code>rewrite_position_delete_files</code></summary>
-<p>Compact standalone position-delete files. Newly written V4 row deletes are colocated DVs. Replacing a vector must preserve its live positions.</p>
+<p>Compact standalone positional deletes. An all-native table already stores row deletes as Puffin vectors. The procedure checks the position-delete metadata scan and returns zero rewrites when all vectors already use Puffin.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>options</code>, <code>where</code></p>
-<p><strong>Legacy position-deletes metadata path.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RewritePositionDeleteFilesProcedure.java">Procedure source</a></p></details><details id="compute_table_stats"><summary><code>compute_table_stats</code></summary>
+<p><strong>The all-Puffin case is exercised by the metadata-table scenario. Migration of standalone V2 positions is a separate path.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/RewritePositionDeleteFilesProcedure.java">Procedure source</a></p></details><details id="compute_table_stats"><summary><code>compute_table_stats</code></summary>
 <p>Compute sketches such as distinct counts from a snapshot and commit a statistics file associated with that snapshot. Requires supported column types.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code>, <code>columns</code></p>
 <p><strong>Data scan and statistics commit paths inspected. Sketch output was not exercised by the SQL suite.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/ComputeTableStatsProcedure.java">Procedure source</a></p></details><details id="compute_partition_stats"><summary><code>compute_partition_stats</code></summary>
@@ -146,6 +148,6 @@ CALL local.system.ancestors_of('db.orders');</code></pre>
 <div class="boxes"><section class="box"><h3>Spark</h3><p>Executors produce descriptors. The driver commits them through the SDK. Native-root batch planning delegates to the SDK even when distributed planning is requested. The local proof uses Spark 4.1.4 and a JDBC catalog. A distributed cluster, remote object store, and REST catalog have separate integration requirements.</p></section><section class="box"><h3>Flink</h3><p>A checkpoint can hold a private staging manifest before the committer opens it and submits descriptors. Its transport format is independent of the table root. Checkpoint transport is covered on 1.20, 2.2 and 2.3. A sink that emits equality deletes needs a different upsert strategy for V4.</p></section><section class="box"><h3>Kafka Connect</h3><p>Task results travel to the coordinator as file descriptors. The coordinator commits appends or row deltas. The shared SDK supplies the root writer. Equality-delete CDC requires a different connector write strategy.</p></section></div>
 <p><a href="../../flink/v2.3/flink/src/main/java/org/apache/iceberg/flink/sink/FlinkManifestUtil.java">Flink checkpoint transport</a> · <a href="../../flink/v2.3/flink/src/main/java/org/apache/iceberg/flink/sink/IcebergFilesCommitter.java">Flink committer</a> · <a href="../../kafka-connect/kafka-connect/src/main/java/org/apache/iceberg/connect/channel/Coordinator.java">Kafka Connect coordinator</a></p>
 </main>
-<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · November 30, 2026</footer>
+<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · December 1, 2026</footer>
 </body>
 </html>
