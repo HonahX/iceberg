@@ -373,12 +373,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
    */
   protected void validateAddedDataFiles(
       TableMetadata base, Long startingSnapshotId, PartitionSet partitionSet, Snapshot parent) {
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     CloseableIterable<ManifestEntry<DataFile>> conflictEntries =
         addedDataFiles(base, startingSnapshotId, null, partitionSet, parent);
 
@@ -410,12 +404,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       Long startingSnapshotId,
       Expression conflictDetectionFilter,
       Snapshot parent) {
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     CloseableIterable<ManifestEntry<DataFile>> conflictEntries =
         addedDataFiles(base, startingSnapshotId, conflictDetectionFilter, null, parent);
 
@@ -461,7 +449,9 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
             startingSnapshotId,
             VALIDATE_ADDED_FILES_OPERATIONS,
             ManifestContent.DATA,
-            parent);
+            parent,
+            new V4ConflictFilter(
+                V4ConflictFilter.Change.ADDED_DATA, dataFilter, partitionSet, null));
     List<ManifestFile> manifests = history.first();
     Set<Long> newSnapshots = history.second();
 
@@ -497,12 +487,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
    */
   protected void validateNoNewDeletesForDataFiles(
       TableMetadata base, Long startingSnapshotId, Iterable<DataFile> dataFiles, Snapshot parent) {
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     validateNoNewDeletesForDataFiles(
         base, startingSnapshotId, null, dataFiles, newDataFilesDataSequenceNumber != null, parent);
   }
@@ -523,12 +507,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       Expression dataFilter,
       Iterable<DataFile> dataFiles,
       Snapshot parent) {
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     validateNoNewDeletesForDataFiles(
         base, startingSnapshotId, dataFilter, dataFiles, false, parent);
   }
@@ -563,14 +541,13 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       return;
     }
 
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
+    Set<String> paths =
+        base.formatVersion() >= 4
+            ? Streams.stream(dataFiles).map(DataFile::location).collect(Collectors.toSet())
+            : ImmutableSet.of();
     List<DeleteFileIndex> deleteIndexes =
-        addedDeleteFilesIndexedPerSnapshot(base, startingSnapshotId, dataFilter, null, parent);
+        addedDeleteFilesIndexedPerSnapshot(
+            base, startingSnapshotId, dataFilter, null, parent, paths::contains);
 
     long startingSequenceNumber = startingSequenceNumber(base, startingSnapshotId);
     for (DataFile dataFile : dataFiles) {
@@ -614,15 +591,10 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
    */
   protected void validateNoNewDeleteFiles(
       TableMetadata base, Long startingSnapshotId, Expression dataFilter, Snapshot parent) {
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     Set<String> locations =
         referencedDeleteFileLocations(
-            addedDeleteFilesIndexedPerSnapshot(base, startingSnapshotId, dataFilter, null, parent));
+            addedDeleteFilesIndexedPerSnapshot(
+                base, startingSnapshotId, dataFilter, null, parent, null));
     ValidationException.check(
         locations.isEmpty(),
         "Found new conflicting delete files that can apply to records matching %s: %s",
@@ -641,16 +613,10 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
    */
   protected void validateNoNewDeleteFiles(
       TableMetadata base, Long startingSnapshotId, PartitionSet partitionSet, Snapshot parent) {
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     Set<String> locations =
         referencedDeleteFileLocations(
             addedDeleteFilesIndexedPerSnapshot(
-                base, startingSnapshotId, null, partitionSet, parent));
+                base, startingSnapshotId, null, partitionSet, parent, null));
     ValidationException.check(
         locations.isEmpty(),
         "Found new conflicting delete files that can apply to records matching %s: %s",
@@ -688,7 +654,8 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       Long startingSnapshotId,
       Expression dataFilter,
       PartitionSet partitionSet,
-      Snapshot parent) {
+      Snapshot parent,
+      Predicate<String> matchesLocation) {
     // if there is no current table state, no delete files have been added
     if (parent == null || base.formatVersion() < 2) {
       return ImmutableList.of();
@@ -700,7 +667,9 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
             startingSnapshotId,
             VALIDATE_ADDED_DELETE_FILES_OPERATIONS,
             ManifestContent.DELETES,
-            parent);
+            parent,
+            new V4ConflictFilter(
+                V4ConflictFilter.Change.UPDATED_ROWS, dataFilter, partitionSet, matchesLocation));
 
     // the history collects a manifest only from the snapshot that added it, so grouping by
     // snapshot ID assigns each manifest to exactly one index and still reads it once.
@@ -732,12 +701,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
    */
   protected void validateDeletedDataFiles(
       TableMetadata base, Long startingSnapshotId, Expression dataFilter, Snapshot parent) {
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     CloseableIterable<ManifestEntry<DataFile>> conflictEntries =
         deletedDataFiles(base, startingSnapshotId, dataFilter, null, parent);
 
@@ -767,12 +730,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
    */
   protected void validateDeletedDataFiles(
       TableMetadata base, Long startingSnapshotId, PartitionSet partitionSet, Snapshot parent) {
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     CloseableIterable<ManifestEntry<DataFile>> conflictEntries =
         deletedDataFiles(base, startingSnapshotId, null, partitionSet, parent);
 
@@ -818,7 +775,9 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
             startingSnapshotId,
             VALIDATE_DATA_FILES_EXIST_OPERATIONS,
             ManifestContent.DATA,
-            parent);
+            parent,
+            new V4ConflictFilter(
+                V4ConflictFilter.Change.DELETED_DATA, dataFilter, partitionSet, null));
     List<ManifestFile> manifests = history.first();
     Set<Long> newSnapshots = history.second();
 
@@ -891,12 +850,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       return;
     }
 
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     Set<String> matchingOperations =
         skipDeletes
             ? VALIDATE_DATA_FILES_EXIST_SKIP_DELETE_OPERATIONS
@@ -904,7 +857,16 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
 
     Pair<List<ManifestFile>, Set<Long>> history =
         validationHistory(
-            base, startingSnapshotId, matchingOperations, ManifestContent.DATA, parent);
+            base,
+            startingSnapshotId,
+            matchingOperations,
+            ManifestContent.DATA,
+            parent,
+            new V4ConflictFilter(
+                V4ConflictFilter.Change.DELETED_DATA,
+                conflictDetectionFilter,
+                null,
+                requiredDataFiles::contains));
     List<ManifestFile> manifests = history.first();
     Set<Long> newSnapshots = history.second();
 
@@ -947,12 +909,6 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       return;
     }
 
-    Long parentId = parent != null ? parent.snapshotId() : null;
-    Preconditions.checkArgument(
-        base.formatVersion() < 4 || Objects.equals(parentId, startingSnapshotId),
-        "Cannot validate concurrent commit (%s) in v4 table",
-        parentId);
-
     // DVs for data files added in this operation can't conflict with concurrent commits
     Set<String> unmatchedReferencedDataFiles = Sets.newHashSet(dvsByReferencedFile.keySet());
     for (DataFileSet dataFiles : newDataFilesBySpec.values()) {
@@ -970,7 +926,12 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
             startingSnapshotId,
             VALIDATE_ADDED_DVS_OPERATIONS,
             ManifestContent.DELETES,
-            parent);
+            parent,
+            new V4ConflictFilter(
+                V4ConflictFilter.Change.UPDATED_ROWS,
+                conflictDetectionFilter,
+                null,
+                unmatchedReferencedDataFiles::contains));
     List<ManifestFile> newDeleteManifests = history.first();
     Set<Long> newSnapshotIds = history.second();
 
@@ -1047,7 +1008,8 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       Long startingSnapshotId,
       Set<String> matchingOperations,
       ManifestContent content,
-      Snapshot parent) {
+      Snapshot parent,
+      V4ConflictFilter conflictFilter) {
     List<ManifestFile> manifests = Lists.newArrayList();
     Set<Long> newSnapshots = Sets.newHashSet();
 
@@ -1059,7 +1021,10 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
 
       if (matchingOperations.contains(currentSnapshot.operation())) {
         newSnapshots.add(currentSnapshot.snapshotId());
-        if (content == ManifestContent.DATA) {
+        if (currentSnapshot.rootManifestLocation() != null) {
+          conflictFilter.validate(
+              base, ops().io(), startingSnapshotId, currentSnapshot, caseSensitive);
+        } else if (content == ManifestContent.DATA) {
           for (ManifestFile manifest : currentSnapshot.dataManifests(ops().io())) {
             if (manifest.snapshotId() == currentSnapshot.snapshotId()) {
               manifests.add(manifest);

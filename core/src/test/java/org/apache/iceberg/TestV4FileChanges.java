@@ -256,6 +256,96 @@ class TestV4FileChanges {
         .containsEntry(SnapshotSummary.DELETED_FILES_PROP, "1");
   }
 
+  @Test
+  void commitsOverwriteAfterAppendToDisjointPartition() throws IOException {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    OverwriteFiles pending = overwritePartitionOne(table);
+    table.newAppend().appendFile(B).commit();
+    pending.commit();
+    assertThat(files(table.newScan())).containsExactlyInAnyOrder(B.location(), C.location());
+  }
+
+  @Test
+  void rejectsOverwriteAfterAppendToMatchingPartition() {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    OverwriteFiles pending = overwritePartitionOne(table);
+    DataFile concurrent = dataFile("concurrent", 1);
+    table.newAppend().appendFile(concurrent).commit();
+    assertThatThrownBy(pending::commit)
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("Found conflicting ADDED file %s", concurrent.location());
+  }
+
+  @Test
+  void commitsDeletionVectorsForDisjointFilesConcurrently() throws IOException {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).appendFile(B).commit();
+    long parent = table.currentSnapshot().snapshotId();
+    table.newRowDelta().validateFromSnapshot(parent).addDeletes(dv(A, "dv-a")).commit();
+    table.newRowDelta().validateFromSnapshot(parent).addDeletes(dv(B, "dv-b")).commit();
+    try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+      assertThat(tasks).hasSize(2).allSatisfy(task -> assertThat(task.deletes()).hasSize(1));
+    }
+  }
+
+  @Test
+  void rejectsConcurrentDVForTheSameFile() {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    long parent = table.currentSnapshot().snapshotId();
+    RowDelta pending =
+        table.newRowDelta().validateFromSnapshot(parent).addDeletes(dv(A, "pending"));
+    table.newRowDelta().validateFromSnapshot(parent).addDeletes(dv(A, "committed")).commit();
+    assertThatThrownBy(pending::commit)
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("Found conflicting")
+        .hasMessageContaining(A.location());
+  }
+
+  @Test
+  void rejectsRewriteAfterConcurrentDV() {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    long parent = table.currentSnapshot().snapshotId();
+    RewriteFiles pending = table.newRewrite().validateFromSnapshot(parent).deleteFile(A).addFile(C);
+    table.newRowDelta().validateFromSnapshot(parent).addDeletes(dv(A, "committed")).commit();
+    assertThatThrownBy(pending::commit)
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("Found conflicting")
+        .hasMessageContaining(A.location());
+  }
+
+  @Test
+  void detectsRemovedFileInLegacyManifestMask() {
+    Table table = createTable(3);
+    table.newAppend().appendFile(A).appendFile(B).commit();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    long parent = table.currentSnapshot().snapshotId();
+    RowDelta pending =
+        table
+            .newRowDelta()
+            .validateFromSnapshot(parent)
+            .validateDeletedFiles()
+            .validateDataFilesExist(List.of(A.location()))
+            .addDeletes(dv(A, "pending"));
+    table.newDelete().deleteFile(A).commit();
+    assertThatThrownBy(pending::commit)
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("Found conflicting DELETED file %s", A.location());
+  }
+
+  private static OverwriteFiles overwritePartitionOne(Table table) {
+    return table
+        .newOverwrite()
+        .validateFromSnapshot(table.currentSnapshot().snapshotId())
+        .overwriteByRowFilter(Expressions.equal("id", 1))
+        .addFile(C)
+        .validateNoConflictingData()
+        .validateNoConflictingDeletes();
+  }
+
   private Table createTable(int version) {
     return catalog
         .buildTable(TABLE, SCHEMA)
