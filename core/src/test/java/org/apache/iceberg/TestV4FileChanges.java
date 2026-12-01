@@ -120,6 +120,25 @@ class TestV4FileChanges {
   }
 
   @Test
+  void metadataFilesIncludeColocatedDeletionVectors() throws IOException {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    long added = table.currentSnapshot().snapshotId();
+    DeleteFile dv = dv(A, "metadata");
+    table.newRowDelta().validateFromSnapshot(added).addDeletes(dv).commit();
+    long updated = table.currentSnapshot().snapshotId();
+
+    try (CloseableIterable<V4MetadataEntries.Entry> entries =
+        V4MetadataEntries.liveFiles(table, table.currentSnapshot())) {
+      assertThat(entries)
+          .extracting(e -> e.file().location(), e -> e.status(), e -> e.modifiedSnapshotId())
+          .containsExactlyInAnyOrder(
+              tuple(A.location(), EntryStatus.MODIFIED, updated),
+              tuple(dv.location(), EntryStatus.MODIFIED, updated));
+    }
+  }
+
+  @Test
   void replacesDeletionVectorAndPreservesLineage() throws IOException {
     Table table = createTable(4);
     table.newAppend().appendFile(A).commit();
