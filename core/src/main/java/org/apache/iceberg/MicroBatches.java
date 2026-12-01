@@ -19,7 +19,9 @@
 package org.apache.iceberg;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -31,8 +33,7 @@ import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.util.Pair;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.apache.iceberg.util.PropertyUtil;
 
 public class MicroBatches {
   private MicroBatches() {}
@@ -176,18 +177,23 @@ public class MicroBatches {
   }
 
   public static MicroBatchBuilder from(Snapshot snapshot, FileIO io) {
-    return new MicroBatchBuilder(snapshot, io);
+    return new MicroBatchBuilder(snapshot, io, null);
+  }
+
+  /** Creates a micro-batch builder for a snapshot using its table's location and schema. */
+  public static MicroBatchBuilder from(Table table, Snapshot snapshot) {
+    return new MicroBatchBuilder(snapshot, table.io(), table).specsById(table.specs());
   }
 
   public static class MicroBatchBuilder {
-    private static final Logger LOG = LoggerFactory.getLogger(MicroBatchBuilder.class);
-
     private final Snapshot snapshot;
     private final FileIO io;
+    private final Table table;
     private boolean caseSensitive;
     private Map<Integer, PartitionSpec> specsById;
 
-    private MicroBatchBuilder(Snapshot snapshot, FileIO io) {
+    private MicroBatchBuilder(Snapshot snapshot, FileIO io, Table table) {
+      this.table = table;
       this.snapshot = snapshot;
       this.io = io;
       this.caseSensitive = true;
@@ -203,13 +209,70 @@ public class MicroBatches {
       return this;
     }
 
+    /**
+     * Returns groups of files in checkpoint order. Each group includes the absolute position of its
+     * first file and may start before the requested offset. The caller must close each group it
+     * opens.
+     */
+    public Iterable<Pair<Long, CloseableIterable<FileScanTask>>> planFileGroups(
+        long startFileIndex, boolean scanAllFiles) {
+      Preconditions.checkArgument(
+          startFileIndex >= 0, "Invalid start file index: %s", startFileIndex);
+      if (snapshot.rootManifestLocation() != null) {
+        Preconditions.checkState(
+            table != null,
+            "Table is required to plan snapshot %s with a root manifest",
+            snapshot.snapshotId());
+        FilePlanner planner =
+            FilePlanner.forSnapshot(table, snapshot, table.schema(), specsById)
+                .caseSensitive(caseSensitive)
+                .forMicroBatch(scanAllFiles);
+
+        return ImmutableList.of(Pair.of(0L, planner.planFiles()));
+      }
+
+      return Iterables.transform(
+          skippedManifestIndexesFromSnapshot(io, snapshot, startFileIndex, scanAllFiles),
+          indexed ->
+              Pair.of(
+                  indexed.second().longValue(),
+                  openManifestFile(
+                      io, specsById, caseSensitive, snapshot, indexed.first(), scanAllFiles)));
+    }
+
+    /** Returns the number of data files added by this snapshot. */
+    public long addedFilesCount() {
+      Map<String, String> summary = snapshot.summary();
+      long count =
+          summary != null
+              ? PropertyUtil.propertyAsLong(summary, SnapshotSummary.ADDED_FILES_PROP, -1L)
+              : -1L;
+      if (count >= 0) {
+        return count;
+      }
+
+      if (snapshot.rootManifestLocation() == null) {
+        return Iterables.size(
+            SnapshotChanges.builderFor(snapshot, io, specsById).build().addedDataFiles());
+      }
+
+      long added = 0L;
+      for (Pair<Long, CloseableIterable<FileScanTask>> group : planFileGroups(0, false)) {
+        try (CloseableIterable<FileScanTask> files = group.second()) {
+          added += Iterables.size(files);
+        } catch (IOException e) {
+          throw new UncheckedIOException("Failed to close micro-batch tasks", e);
+        }
+      }
+      return added;
+    }
+
     public MicroBatch generate(long startFileIndex, long targetSizeInBytes, boolean scanAllFiles) {
-      return generate(
-          startFileIndex,
-          Iterables.size(
-              SnapshotChanges.builderFor(snapshot, io, specsById).build().addedDataFiles()),
-          targetSizeInBytes,
-          scanAllFiles);
+      if (snapshot.rootManifestLocation() != null) {
+        return generate(startFileIndex, Long.MAX_VALUE, targetSizeInBytes, scanAllFiles);
+      }
+
+      return generate(startFileIndex, addedFilesCount(), targetSizeInBytes, scanAllFiles);
     }
 
     public MicroBatch generate(
@@ -221,56 +284,35 @@ public class MicroBatches {
           targetSizeInBytes > 0, "targetSizeInBytes should be larger than 0");
 
       return generateMicroBatch(
-          skippedManifestIndexesFromSnapshot(io, snapshot, startFileIndex, scanAllFiles),
+          planFileGroups(startFileIndex, scanAllFiles).iterator(),
           startFileIndex,
           endFileIndex,
-          targetSizeInBytes,
-          scanAllFiles);
+          targetSizeInBytes);
     }
 
-    /**
-     * Method to generate MicroBatch of this snapshot based on the indexed manifests, controlled by
-     * targetSizeInBytes.
-     *
-     * @param indexedManifests A list of indexed manifests to generate MicroBatch
-     * @param startFileIndex A startFileIndex used to skip processed files.
-     * @param endFileIndex An endFileIndex used to find files to include, exclusive.
-     * @param targetSizeInBytes Used to control the size of MicroBatch, the processed file bytes
-     *     must be smaller than this size.
-     * @param scanAllFiles Used to check whether all the data files should be processed, or only
-     *     added files.
-     * @return A MicroBatch.
-     */
     @SuppressWarnings("checkstyle:CyclomaticComplexity")
     private MicroBatch generateMicroBatch(
-        List<Pair<ManifestFile, Integer>> indexedManifests,
+        Iterator<Pair<Long, CloseableIterable<FileScanTask>>> fileGroups,
         long startFileIndex,
         long endFileIndex,
-        long targetSizeInBytes,
-        boolean scanAllFiles) {
-      if (indexedManifests.isEmpty()) {
+        long targetSizeInBytes) {
+      if (!fileGroups.hasNext()) {
         return new MicroBatch(
             snapshot.snapshotId(), startFileIndex, endFileIndex, 0L, Collections.emptyList(), true);
       }
 
       long currentSizeInBytes = 0L;
-      int currentFileIndex = 0;
+      long currentFileIndex = 0L;
       boolean isLastIndex = false;
       List<FileScanTask> tasks = Lists.newArrayList();
 
-      for (int idx = 0; idx < indexedManifests.size(); idx++) {
-        currentFileIndex = indexedManifests.get(idx).second();
+      while (fileGroups.hasNext()) {
+        Pair<Long, CloseableIterable<FileScanTask>> group = fileGroups.next();
+        currentFileIndex = group.first();
 
-        try (CloseableIterable<FileScanTask> taskIterable =
-                openManifestFile(
-                    io,
-                    specsById,
-                    caseSensitive,
-                    snapshot,
-                    indexedManifests.get(idx).first(),
-                    scanAllFiles);
+        try (CloseableIterable<FileScanTask> taskIterable = group.second();
             CloseableIterator<FileScanTask> taskIter = taskIterable.iterator()) {
-          while (taskIter.hasNext()) {
+          while (currentFileIndex < endFileIndex && taskIter.hasNext()) {
             FileScanTask task = taskIter.next();
             // want to read [startFileIndex ... endFileIndex)
             if (currentFileIndex >= startFileIndex && currentFileIndex < endFileIndex) {
@@ -287,12 +329,12 @@ public class MicroBatches {
             }
           }
 
-          if (idx + 1 == indexedManifests.size() && !taskIter.hasNext()) {
+          if (!fileGroups.hasNext() && !taskIter.hasNext()) {
             // If this is the last file scan task in last manifest, set the flag to true.
             isLastIndex = true;
           }
         } catch (IOException ioe) {
-          LOG.warn("Failed to close task iterable", ioe);
+          throw new UncheckedIOException("Failed to close micro-batch tasks", ioe);
         }
 
         if (currentSizeInBytes >= targetSizeInBytes) {
@@ -308,13 +350,17 @@ public class MicroBatches {
 
           break;
         }
+
+        if (currentFileIndex >= endFileIndex) {
+          break;
+        }
       }
 
       // [startFileIndex ....currentFileIndex)
       return new MicroBatch(
           snapshot.snapshotId(),
           startFileIndex,
-          currentFileIndex,
+          Math.max(startFileIndex, currentFileIndex),
           currentSizeInBytes,
           tasks,
           isLastIndex);

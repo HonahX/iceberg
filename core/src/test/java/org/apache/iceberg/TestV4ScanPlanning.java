@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.List;
 import org.apache.iceberg.encryption.EncryptionUtil;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.OutputFile;
@@ -150,6 +151,51 @@ class TestV4ScanPlanning {
         .isNull();
     try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
       assertThat(tasks).extracting(task -> task.file().location()).containsExactly(FILE_A);
+    }
+  }
+
+  @Test
+  void resumesInsideRootManifest() {
+    TestTables.TestTable table =
+        TestTables.create(tableDir, "micro_batches", SCHEMA, PartitionSpec.unpartitioned(), 4);
+    DataFiles.Builder builder =
+        DataFiles.builder(table.spec()).withFileSizeInBytes(10).withRecordCount(1);
+    table.newAppend().appendFile(builder.withPath("s3://bucket/base.parquet").build()).commit();
+    table
+        .newAppend()
+        .appendFile(builder.withPath(FILE_A).build())
+        .appendFile(builder.withPath(FILE_B).withRecordCount(0).build())
+        .commit();
+
+    MicroBatches.MicroBatchBuilder batches = MicroBatches.from(table, table.currentSnapshot());
+    MicroBatches.MicroBatch first = batches.generate(0, 1, Long.MAX_VALUE, false);
+    MicroBatches.MicroBatch second = batches.generate(first.endFileIndex(), Long.MAX_VALUE, false);
+    assertThat(first.tasks()).hasSize(1);
+    assertThat(first.lastIndexOfSnapshot()).isFalse();
+    assertThat(second.tasks()).hasSize(1);
+    assertThat(second.lastIndexOfSnapshot()).isTrue();
+    assertThat(
+            List.of(
+                first.tasks().get(0).file().location(), second.tasks().get(0).file().location()))
+        .containsExactlyInAnyOrder(FILE_A, FILE_B);
+  }
+
+  @Test
+  void incrementalAppendsAcrossUpgrade() throws IOException {
+    TestTables.TestTable table =
+        TestTables.create(tableDir, "incremental", SCHEMA, PartitionSpec.unpartitioned(), 3);
+    DataFiles.Builder builder =
+        DataFiles.builder(table.spec()).withFileSizeInBytes(10).withRecordCount(1);
+    table.newAppend().appendFile(builder.withPath(FILE_A).build()).commit();
+    long oldId = table.currentSnapshot().snapshotId();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newAppend().appendFile(builder.withPath(FILE_B).build()).commit();
+
+    try (CloseableIterable<FileScanTask> files =
+        table.newIncrementalAppendScan().fromSnapshotInclusive(oldId).planFiles()) {
+      assertThat(files)
+          .extracting(task -> task.file().location())
+          .containsExactlyInAnyOrder(FILE_A, FILE_B);
     }
   }
 

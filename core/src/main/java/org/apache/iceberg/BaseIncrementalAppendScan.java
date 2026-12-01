@@ -25,6 +25,7 @@ import org.apache.iceberg.relocated.com.google.common.collect.FluentIterable;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
+import org.apache.iceberg.types.TypeUtil;
 import org.apache.iceberg.util.SnapshotUtil;
 import org.apache.iceberg.util.TableScanUtil;
 
@@ -65,7 +66,49 @@ class BaseIncrementalAppendScan
         splitFiles, targetSplitSize(), splitLookback(), splitOpenFileCost());
   }
 
-  private CloseableIterable<FileScanTask> appendFilesFromSnapshots(List<Snapshot> snapshots) {
+  CloseableIterable<FileScanTask> appendFilesFromSnapshots(List<Snapshot> snapshots) {
+    List<Snapshot> manifestLists = Lists.newArrayList();
+    List<Snapshot> roots = Lists.newArrayList();
+    for (Snapshot snapshot : snapshots) {
+      if (snapshot.rootManifestLocation() != null) {
+        roots.add(snapshot);
+      } else {
+        manifestLists.add(snapshot);
+      }
+    }
+
+    if (roots.isEmpty()) {
+      return appendFilesFromManifestLists(manifestLists);
+    }
+
+    List<CloseableIterable<FileScanTask>> groups = Lists.newArrayList();
+    if (!manifestLists.isEmpty()) {
+      groups.add(appendFilesFromManifestLists(manifestLists));
+    }
+
+    return CloseableIterable.concat(
+        Iterables.concat(groups, Iterables.transform(roots, this::planRoot)));
+  }
+
+  private CloseableIterable<FileScanTask> planRoot(Snapshot snapshot) {
+    FilePlanner planner =
+        FilePlanner.forSnapshot(table(), snapshot, tableSchema(), table().specs())
+            .onlyAddedFiles()
+            .filterData(filter())
+            .caseSensitive(isCaseSensitive())
+            .ignoreResiduals(shouldIgnoreResiduals())
+            .planWith(shouldPlanWithExecutor() ? planExecutor() : null);
+    if (shouldReturnColumnStats()) {
+      planner.projectStats(
+          columnsToKeepStats() != null
+              ? columnsToKeepStats()
+              : TypeUtil.getProjectedIds(tableSchema()));
+    }
+
+    return planner.planFiles();
+  }
+
+  private CloseableIterable<FileScanTask> appendFilesFromManifestLists(List<Snapshot> snapshots) {
     Set<Long> snapshotIds = Sets.newHashSet(Iterables.transform(snapshots, Snapshot::snapshotId));
     Set<ManifestFile> manifests =
         FluentIterable.from(snapshots)

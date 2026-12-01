@@ -64,6 +64,8 @@ class FilePlanner {
   private Set<Integer> statsFieldIds = null;
   private boolean ignoreResiduals = false;
   private boolean caseSensitive = true;
+  private boolean onlyAddedFiles = false;
+  private boolean includeEmptyFiles = false;
   private ScanMetrics scanMetrics = ScanMetrics.noop();
   private ExecutorService executorService = ThreadPools.getWorkerPool();
 
@@ -77,6 +79,32 @@ class FilePlanner {
     this.root = root;
     this.tableSchema = tableSchema;
     this.specsById = ImmutableMap.copyOf(specsById);
+  }
+
+  static FilePlanner forSnapshot(
+      Table table, Snapshot snapshot, Schema schema, Map<Integer, PartitionSpec> specs) {
+    ManifestFile root = RootManifestFile.from(snapshot, table.location(), table.io());
+    return new FilePlanner(table.io(), root, schema, specs)
+        .schemasById(table.schemas())
+        .tableLocation(table.location());
+  }
+
+  FilePlanner onlyAddedFiles() {
+    this.onlyAddedFiles = true;
+    return this;
+  }
+
+  FilePlanner forMicroBatch(boolean scanAllFiles) {
+    // Checkpoint positions count empty data files and must be repeatable across restarts.
+    this.includeEmptyFiles = true;
+    this.onlyAddedFiles = !scanAllFiles;
+    return planWith(null);
+  }
+
+  private boolean shouldPlan(TrackedFile entry) {
+    return !onlyAddedFiles
+        || (entry.tracking().status() == EntryStatus.ADDED
+            && root.snapshotId().equals(entry.tracking().snapshotId()));
   }
 
   FilePlanner schemasById(Map<Integer, Schema> newSchemasById) {
@@ -139,6 +167,10 @@ class FilePlanner {
 
     try (CloseableIterable<TrackedFile> rootEntries = reader(root)) {
       for (TrackedFile entry : rootEntries) {
+        if (!shouldPlan(entry)) {
+          continue;
+        }
+
         switch (entry.contentType()) {
           case DATA:
             rootDataFiles.add(TrackedFileAdapters.asDataFile(entry, specsById));
@@ -217,7 +249,8 @@ class FilePlanner {
     }
 
     return CloseableIterable.transform(
-        reader(leaf), file -> TrackedFileAdapters.asDataFile(file, specsById));
+        CloseableIterable.filter(reader(leaf), this::shouldPlan),
+        file -> TrackedFileAdapters.asDataFile(file, specsById));
   }
 
   private CloseableIterable<TrackedFile> reader(ManifestFile manifest) {
@@ -227,6 +260,10 @@ class FilePlanner {
             .filter(dataFilter)
             .caseSensitive(caseSensitive)
             .scanMetrics(scanMetrics);
+    if (includeEmptyFiles) {
+      builder.includeEmptyFiles();
+    }
+
     if (tableLocation != null) {
       builder.tableLocation(tableLocation);
     }
@@ -296,7 +333,12 @@ class FilePlanner {
       addCloseable(reader);
 
       return CloseableIterable.transform(
-              reader.liveEntries(),
+              CloseableIterable.filter(
+                  reader.liveEntries(),
+                  entry ->
+                      !onlyAddedFiles
+                          || (entry.status() == ManifestEntry.Status.ADDED
+                              && root.snapshotId().equals(entry.snapshotId()))),
               entry -> ContentFileUtil.copy(entry.file(), statsFieldIds != null, statsFieldIds))
           .iterator();
     }
