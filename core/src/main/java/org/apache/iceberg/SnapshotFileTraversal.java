@@ -216,42 +216,43 @@ class SnapshotFileTraversal {
         root,
         metadata.location(),
         io,
-        true,
+        false,
         file -> {
+          if (file.contentType() == FileContent.DATA) {
+            addDataFileSpec(metadata, specIds, file.specId());
+            return;
+          } else if (!file.tracking().isLive()) {
+            return;
+          }
           if (file.contentType() == FileContent.DELETE_MANIFEST) {
             // Historical equality deletes may use a field dropped from the snapshot schema.
             schemaIds.addAll(metadata.schemasById().keySet());
           }
-          if (file.columnFiles() != null
-              && !file.columnFiles().isEmpty()
-              && file.contentType() != FileContent.DATA) {
+          if (file.columnFiles() != null && !file.columnFiles().isEmpty()) {
             specIds.addAll(metadata.specsById().keySet());
           } else if (file.specId() != null) {
             specIds.add(file.specId());
-          } else if (file.contentType() == FileContent.DATA) {
-            addUnpartitionedSpecs(metadata, specIds);
           } else {
             ManifestFile leaf = TrackedFileAdapters.asManifestFile(file);
             ReachableFileUtil.readTrackedFiles(
                 leaf,
                 metadata.location(),
                 io,
-                true,
-                entry -> {
-                  if (entry.specId() != null) {
-                    specIds.add(entry.specId());
-                  } else {
-                    addUnpartitionedSpecs(metadata, specIds);
-                  }
-                });
+                false,
+                entry -> addDataFileSpec(metadata, specIds, entry.specId()));
           }
         });
   }
 
-  private static void addUnpartitionedSpecs(TableMetadata metadata, Set<Integer> specIds) {
-    metadata.specs().stream()
-        .filter(PartitionSpec::isUnpartitioned)
-        .map(PartitionSpec::specId)
-        .forEach(specIds::add);
+  private static void addDataFileSpec(
+      TableMetadata metadata, Set<Integer> specIds, Integer specId) {
+    if (specId != null) {
+      specIds.add(specId);
+    } else {
+      metadata.specs().stream()
+          .filter(PartitionSpec::isUnpartitioned)
+          .map(PartitionSpec::specId)
+          .forEach(specIds::add);
+    }
   }
 }
