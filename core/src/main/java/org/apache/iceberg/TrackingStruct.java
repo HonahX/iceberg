@@ -225,6 +225,10 @@ class TrackingStruct extends SupportsIndexProjection implements Tracking, Serial
     return replacedPositions != null ? ByteBuffer.wrap(replacedPositions) : null;
   }
 
+  void setManifestLocation(String location) {
+    this.manifestLocation = location;
+  }
+
   @Override
   public Long snapshotTimestampMicros() {
     return snapshotTimestampMicros;

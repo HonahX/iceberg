@@ -22,9 +22,11 @@ import static org.apache.iceberg.V4TestHelpers.dataFile;
 import static org.apache.iceberg.V4TestHelpers.writeTrackedFiles;
 import static org.apache.iceberg.types.Types.NestedField.optional;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.File;
 import java.io.IOException;
+import org.apache.iceberg.encryption.EncryptionUtil;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.OutputFile;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
@@ -68,6 +70,60 @@ class TestV4ScanPlanning {
           .extracting(task -> task.file().location())
           .as("a root manifest snapshot should plan its data files")
           .containsExactlyInAnyOrder(FILE_A, FILE_B);
+    }
+  }
+
+  @Test
+  void fastAppendRebasesOnAConcurrentAppend() throws IOException {
+    TestTables.TestTable table =
+        TestTables.create(tableDir, "v4_fast_append", SCHEMA, PartitionSpec.unpartitioned(), 4);
+    DataFiles.Builder builder =
+        DataFiles.builder(table.spec()).withFileSizeInBytes(10).withRecordCount(2);
+    AppendFiles pending = table.newFastAppend().appendFile(builder.withPath(FILE_B).build());
+    pending.apply();
+    table.newAppend().appendFile(builder.withPath(FILE_A).build()).commit();
+    pending.commit();
+
+    assertThat(table.currentSnapshot().firstRowId()).isEqualTo(2L);
+    assertThat(table.currentSnapshot().addedRows()).isEqualTo(2L);
+    try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+      assertThat(tasks)
+          .extracting(task -> task.file().location(), task -> task.file().firstRowId())
+          .containsExactlyInAnyOrder(tuple(FILE_A, 0L), tuple(FILE_B, 2L));
+    }
+  }
+
+  @Test
+  void fastAppendAssignsTrackingToANativeLeaf() throws IOException {
+    TestTables.TestTable table =
+        TestTables.create(tableDir, "v4_external_leaf", SCHEMA, PartitionSpec.unpartitioned(), 4);
+    String location = table.ops().metadataFileLocation("appended.parquet");
+    V4ManifestWriter leaf =
+        V4ManifestWriter.createLeaf(
+            EncryptionUtil.plainAsEncryptedOutput(table.io().newOutputFile(location)),
+            table.specs(),
+            STATS_TYPE,
+            ImmutableMap.of(),
+            table.schema().schemaId(),
+            null);
+    try (leaf) {
+      leaf.append(dataFile(FILE_A, UNPARTITIONED_SPEC_ID, EMPTY_PARTITION_DATA));
+    }
+
+    table
+        .newFastAppend()
+        .appendManifest(TrackedFileAdapters.asManifestFile(leaf.toTrackedManifest(location)))
+        .commit();
+
+    try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+      assertThat(tasks)
+          .singleElement()
+          .satisfies(
+              task -> {
+                assertThat(task.file().location()).isEqualTo(FILE_A);
+                assertThat(task.file().manifestLocation()).isEqualTo(location);
+                assertThat(task.file().firstRowId()).isZero();
+              });
     }
   }
 

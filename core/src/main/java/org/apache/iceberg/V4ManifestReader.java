@@ -325,6 +325,10 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
                 ? trackedFile.copyWithStats(requestedStatsFieldIds)
                 : trackedFile.copy());
 
+    if (copy.tracking().manifestLocation() != null) {
+      ((TrackingStruct) copy.tracking()).setManifestLocation(manifest.path());
+    }
+
     if (copy.location() != null) {
       copy.setLocation(LocationUtil.resolveLocation(tableLocation, copy.location()));
     }

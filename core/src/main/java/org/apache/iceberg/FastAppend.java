@@ -117,7 +117,8 @@ class FastAppend extends SnapshotProducer<AppendFiles> implements AppendFiles {
     Preconditions.checkArgument(
         manifest.sequenceNumber() == -1, "Sequence number must be assigned during commit");
 
-    if (canInheritSnapshotId() && manifest.snapshotId() == null) {
+    if (ops().current().formatVersion() >= 4
+        || (canInheritSnapshotId() && manifest.snapshotId() == null)) {
       summaryBuilder.addedManifest(manifest);
       appendManifests.add(manifest);
     } else {
@@ -141,6 +142,25 @@ class FastAppend extends SnapshotProducer<AppendFiles> implements AppendFiles {
         newManifestFile,
         snapshotId(),
         summaryBuilder);
+  }
+
+  @Override
+  protected NewSnapshotMetadata writeRootManifest(
+      TableMetadata base, Snapshot parent, long sequenceNumber) {
+    RootManifestProducer producer = new RootManifestProducer(ops(), snapshotId());
+    for (DataFile file : Iterables.concat(newDataFilesBySpec.values())) {
+      producer.appendFile(file);
+    }
+
+    Iterables.concat(appendManifests, rewrittenAppendManifests).forEach(producer::appendManifest);
+
+    TrackedFile root = producer.apply(base, parent, sequenceNumber);
+    return new NewSnapshotMetadata(
+        null,
+        root.location(),
+        root.fileSizeInBytes(),
+        producer.assignedRowIds(),
+        producer.manifestLocations());
   }
 
   @Override
