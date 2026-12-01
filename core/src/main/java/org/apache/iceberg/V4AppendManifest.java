@@ -88,9 +88,6 @@ class V4AppendManifest {
         DataFile data = TrackedFileAdapters.asDataFile(file, base.specsById());
         PartitionSpec spec = base.spec(data.specId());
         summary.addedFile(spec, data);
-        if (file.deletionVector() != null) {
-          summary.addedFile(spec, TrackedFileAdapters.asDVDeleteFile(file, base.specsById()));
-        }
         files++;
         rows += file.recordCount();
       }

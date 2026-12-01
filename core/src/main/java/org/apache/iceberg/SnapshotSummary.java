@@ -294,6 +294,13 @@ public class SnapshotSummary {
         case DATA:
           this.addedFiles += 1;
           this.addedRecords += file.recordCount();
+          DeletionVector vector = ((DataFile) file).deletionVector();
+          if (vector != null) {
+            this.addedDVs += 1;
+            this.addedDeleteFiles += 1;
+            this.addedPosDeletes += vector.cardinality();
+            this.addedSize += vector.sizeInBytes();
+          }
           break;
         case POSITION_DELETES:
           DeleteFile deleteFile = (DeleteFile) file;

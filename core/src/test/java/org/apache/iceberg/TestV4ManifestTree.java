@@ -403,6 +403,66 @@ class TestV4ManifestTree {
         .allSatisfy(file -> assertThat(file.deletionVector()).isNull());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void importsDataFileWithItsVectorAndAssignsDestinationRowIds(boolean fast) throws IOException {
+    DataFile source = file("source");
+    table.newFastAppend().appendFile(source).commit();
+    DeleteFile vector = writeDV(source);
+    table.newRowDelta().addDeletes(vector).commit();
+    DataFile imported = files(table.newScan()).get(source.location());
+    assertThat(imported.firstRowId()).isZero();
+    assertThat(imported.deletionVector().cardinality()).isOne();
+
+    Table destination =
+        catalog
+            .buildTable(TableIdentifier.of("db", "destination"), table.schema())
+            .withLocation("s3://warehouse/destination")
+            .withProperty(TableProperties.FORMAT_VERSION, "4")
+            .create();
+    destination.newFastAppend().appendFile(file("destination-seed")).commit();
+    AppendFiles append = fast ? destination.newFastAppend() : destination.newAppend();
+    append.appendFile(imported).commit();
+    DataFile added = files(destination.newScan()).get(imported.location());
+    assertThat(added.firstRowId()).isEqualTo(2);
+    assertThat(added.fileSequenceNumber())
+        .isEqualTo(destination.currentSnapshot().sequenceNumber());
+    assertThat(added.deletionVector().location()).isEqualTo(vector.location());
+    assertThat(added.deletionVector().sizeInBytes()).isEqualTo(vector.contentSizeInBytes());
+    assertThat(destination.currentSnapshot().summary())
+        .containsEntry(SnapshotSummary.ADDED_DVS_PROP, "1")
+        .containsEntry(SnapshotSummary.TOTAL_POS_DELETES_PROP, "1")
+        .containsEntry(
+            SnapshotSummary.ADDED_FILE_SIZE_PROP,
+            String.valueOf(source.fileSizeInBytes() + vector.contentSizeInBytes()));
+    try (CloseableIterable<FileScanTask> tasks = destination.newScan().planFiles()) {
+      DeleteFile planned =
+          Iterables.getOnlyElement(
+              Iterables.concat(Iterables.transform(tasks, FileScanTask::deletes)));
+      assertThat(DVUtil.readDV(planned, destination.io()).isDeleted(0)).isTrue();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void rejectsDataFileWithColocatedVectorBeforeV4(boolean fast) throws IOException {
+    DataFile source = file("source");
+    table.newFastAppend().appendFile(source).commit();
+    table.newRowDelta().addDeletes(writeDV(source)).commit();
+    DataFile imported = files(table.newScan()).get(source.location());
+    Table legacy =
+        catalog
+            .buildTable(TableIdentifier.of("db", "legacy"), table.schema())
+            .withLocation("s3://warehouse/legacy")
+            .withProperty(TableProperties.FORMAT_VERSION, "3")
+            .create();
+    AppendFiles unsupported = fast ? legacy.newFastAppend() : legacy.newAppend();
+    assertThatThrownBy(() -> unsupported.appendFile(imported))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("colocated deletion vector");
+    assertThat(legacy.currentSnapshot()).isNull();
+  }
+
   private TrackedFile leafReference(ManifestFile manifest) throws IOException {
     return Iterables.getOnlyElement(
         leaves(table.currentSnapshot()).stream()

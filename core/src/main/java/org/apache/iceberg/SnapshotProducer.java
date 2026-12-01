@@ -326,6 +326,14 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
     throw new UnsupportedOperationException("v4 writes are not yet implemented");
   }
 
+  void validateNewDataFile(DataFile file) {
+    Preconditions.checkNotNull(file, "Invalid data file: null");
+    Preconditions.checkArgument(
+        file.deletionVector() == null || ops.current().formatVersion() >= 4,
+        "Cannot append a data file with a colocated deletion vector to a pre-v4 table: %s",
+        file.location());
+  }
+
   RootManifestProducer newRootManifestProducer() {
     return new RootManifestProducer(ops, snapshotId(), createdV4Leaves);
   }
