@@ -42,6 +42,7 @@ import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.hadoop.HadoopTables;
 import org.apache.iceberg.hadoop.Util;
 import org.apache.iceberg.relocated.com.google.common.collect.Maps;
+import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -84,6 +85,25 @@ public class TestReachableFileUtil {
 
     List<String> manifestListPaths = ReachableFileUtil.manifestListLocations(table);
     assertThat(manifestListPaths).hasSize(2);
+  }
+
+  @Test
+  void visitsLiveContentLocationsAcrossAnUpgrade() {
+    DataFile oldFile = DataFiles.builder(SPEC).copy(FILE_A).withPath("file:/old.parquet").build();
+    DataFile emptyFile =
+        DataFiles.builder(SPEC)
+            .copy(FILE_B)
+            .withPath("file:/empty.parquet")
+            .withRecordCount(0)
+            .build();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "3").commit();
+    table.newAppend().appendFile(oldFile).commit();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newAppend().appendFile(emptyFile).commit();
+
+    Set<String> locations = Sets.newHashSet();
+    ReachableFileUtil.visitContentFileLocations(table, table.currentSnapshot(), locations::add);
+    assertThat(locations).containsExactlyInAnyOrder(oldFile.location(), emptyFile.location());
   }
 
   @Test

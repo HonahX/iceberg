@@ -57,9 +57,12 @@ import org.apache.iceberg.MetadataTableUtils;
 import org.apache.iceberg.MetricsConfig;
 import org.apache.iceberg.PartitionField;
 import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.ReachableFileUtil;
+import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableOperations;
 import org.apache.iceberg.TableProperties;
+import org.apache.iceberg.TableUtil;
 import org.apache.iceberg.data.TableMigrationUtil;
 import org.apache.iceberg.hadoop.HadoopFileIO;
 import org.apache.iceberg.hadoop.SerializableConfiguration;
@@ -77,6 +80,7 @@ import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableMap;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Maps;
+import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.spark.source.SparkTable;
 import org.apache.iceberg.util.PropertyUtil;
 import org.apache.spark.TaskContext;
@@ -117,10 +121,10 @@ public class SparkTableUtil {
   private static final Logger LOG = LoggerFactory.getLogger(SparkTableUtil.class);
 
   private static final String DUPLICATE_FILE_MESSAGE =
-      "Cannot complete import because data files "
-          + "to be imported already exist within the target table: %s.  "
-          + "This is disabled by default as Iceberg is not designed for multiple references to the same file"
-          + " within the same table.  If you are sure, you may set 'check_duplicate_files' to false to force the import.";
+      "Cannot complete import because data files to be imported already exist within the target"
+          + " table: %s.  This is disabled by default as Iceberg is not designed for multiple"
+          + " references to the same file within the same table.  If you are sure, you may set"
+          + " 'check_duplicate_files' to false to force the import.";
 
   private SparkTableUtil() {}
 
@@ -456,6 +460,11 @@ public class SparkTableUtil {
               nameMapping,
               service);
 
+      if (TableUtil.formatVersion(targetTable) == 4) {
+        appendV4Files(targetTable, files.iterator(), checkDuplicateFiles);
+        return;
+      }
+
       if (checkDuplicateFiles) {
         Dataset<Row> importedFiles =
             spark
@@ -595,6 +604,11 @@ public class SparkTableUtil {
                         .iterator(),
             Encoders.javaSerialization(DataFile.class));
 
+    if (TableUtil.formatVersion(targetTable) == 4) {
+      appendV4Files(targetTable, filesToImport.toLocalIterator(), checkDuplicateFiles);
+      return;
+    }
+
     if (checkDuplicateFiles) {
       Dataset<Row> importedFiles =
           filesToImport
@@ -664,6 +678,35 @@ public class SparkTableUtil {
     }
   }
 
+  private static void appendV4Files(
+      Table table, Iterator<DataFile> files, boolean checkDuplicateFiles) {
+    AppendFiles append = table.newAppend();
+    Snapshot snapshot = table.currentSnapshot();
+    if (checkDuplicateFiles && snapshot != null) {
+      Set<String> incoming = Sets.newHashSet();
+      files.forEachRemaining(
+          file -> {
+            append.appendFile(file);
+            incoming.add(file.location());
+          });
+      List<String> duplicates = Lists.newArrayList();
+      ReachableFileUtil.visitContentFileLocations(
+          table,
+          snapshot,
+          location -> {
+            if (duplicates.size() < 10 && incoming.remove(location)) {
+              duplicates.add(location);
+            }
+          });
+      Preconditions.checkState(
+          duplicates.isEmpty(), DUPLICATE_FILE_MESSAGE, String.join(",", duplicates));
+    } else {
+      files.forEachRemaining(append::appendFile);
+    }
+
+    append.commit();
+  }
+
   private static void deleteManifests(FileIO io, List<ManifestFile> manifests) {
     CatalogUtil.deleteFiles(io, Lists.transform(manifests, ManifestFile::path), "manifests");
   }
@@ -720,7 +763,8 @@ public class SparkTableUtil {
   private static void validateBranch(SparkSession spark, String branch, String targetBranch) {
     Preconditions.checkArgument(
         Objects.equal(branch, targetBranch) || Spark3Util.extensionsEnabled(spark),
-        "Must enable Iceberg extensions to use branching via options or SQL: operation targets branch `%s`",
+        "Must enable Iceberg extensions to use branching via options or SQL: operation targets"
+            + " branch `%s`",
         targetBranch);
   }
 
@@ -1093,8 +1137,9 @@ public class SparkTableUtil {
               .collect(Collectors.toList());
       Preconditions.checkArgument(
           unMatchedFilters.isEmpty(),
-          "Cannot add files to target table %s. %s is partitioned but the specified partition filter "
-              + "refers to columns that are not partitioned: %s . Valid partition columns: [%s]",
+          "Cannot add files to target table %s. %s is partitioned but the specified partition"
+              + " filter refers to columns that are not partitioned: %s . Valid partition columns:"
+              + " [%s]",
           tableName,
           tableName,
           unMatchedFilters,
