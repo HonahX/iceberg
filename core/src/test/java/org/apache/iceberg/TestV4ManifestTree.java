@@ -34,6 +34,7 @@ import org.apache.iceberg.deletes.DVFileWriter;
 import org.apache.iceberg.encryption.EncryptionUtil;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.io.CloseableIterator;
 import org.apache.iceberg.io.OutputFileFactory;
 import org.apache.iceberg.mumbling.MumblingBitmaps;
 import org.apache.iceberg.mumbling.MutableBitmap;
@@ -323,6 +324,83 @@ class TestV4ManifestTree {
         .hasMessageContaining("non-additive entry");
     assertThat(table.currentSnapshot()).isNull();
     assertThat(table.io().newInputFile(location).exists()).isTrue();
+  }
+
+  @Test
+  void rollsModifiedEntriesWithoutReassigningRows() throws IOException {
+    table.updateProperties().set(TableProperties.MANIFEST_TARGET_SIZE_BYTES, "8388608").commit();
+    DataFile first = file("first");
+    DataFile second = file("second");
+    table.newFastAppend().appendFile(first).appendFile(second).commit();
+    Snapshot original = table.currentSnapshot();
+    Map<String, DataFile> before = files(table.newScan());
+    assertThat(leaves(original)).isEmpty();
+
+    table.updateProperties().set(TableProperties.MANIFEST_TARGET_SIZE_BYTES, "1").commit();
+    RowDelta update = table.newRowDelta().addDeletes(writeDV(first)).addDeletes(writeDV(second));
+    Snapshot pending = update.apply();
+    List<TrackedFile> stagedLeaves = leaves(pending);
+    assertThat(stagedLeaves).hasSize(1);
+    table.updateProperties().set("test.retry", "true").commit();
+    update.commit();
+    assertThat(stagedLeaves)
+        .allSatisfy(
+            leaf -> assertThat(table.io().newInputFile(leaf.location()).exists()).isFalse());
+    Snapshot modified = table.currentSnapshot();
+    assertThat(modified.addedRows()).isZero();
+    ManifestFile root = RootManifestFile.from(modified, table.location(), table.io());
+    try (V4ManifestReader reader =
+            V4ManifestReader.builder(root, table.io(), table.schema(), table.specs())
+                .tableLocation(table.location())
+                .metricsConfig(MetricsConfig.forTable(table))
+                .build();
+        CloseableIterator<TrackedFile> entries = reader.allEntries()) {
+      Set<String> retired = Sets.newHashSet();
+      while (entries.hasNext()) {
+        TrackedFile entry = entries.next();
+        if (entry.tracking().status() == EntryStatus.REPLACED) {
+          retired.add(entry.location());
+          assertThat(entry.tracking().snapshotId()).isEqualTo(modified.snapshotId());
+          assertThat(entry.tracking().firstRowId())
+              .isEqualTo(before.get(entry.location()).firstRowId());
+          assertThat(entry.deletionVector()).isNull();
+        }
+      }
+      assertThat(retired).containsExactlyInAnyOrder(first.location(), second.location());
+    }
+    assertThat(leaves(modified))
+        .singleElement()
+        .satisfies(
+            leaf -> {
+              assertThat(leaf.manifestInfo().modifiedFilesCount()).isOne();
+              ManifestFile manifest = TrackedFileAdapters.asManifestFile(leaf);
+              try (V4ManifestReader reader =
+                  V4ManifestReader.builder(manifest, table.io(), table.schema(), table.specs())
+                      .tableLocation(table.location())
+                      .metricsConfig(MetricsConfig.forTable(table))
+                      .build()) {
+                assertThat(reader)
+                    .singleElement()
+                    .satisfies(
+                        entry -> {
+                          assertThat(entry.tracking().status()).isEqualTo(EntryStatus.MODIFIED);
+                          assertThat(entry.tracking().modifiedSnapshotId())
+                              .isEqualTo(modified.snapshotId());
+                          assertThat(entry.tracking().snapshotId())
+                              .isEqualTo(original.snapshotId());
+                          assertThat(entry.tracking().dataSequenceNumber())
+                              .isEqualTo(original.sequenceNumber());
+                          assertThat(entry.tracking().firstRowId())
+                              .isEqualTo(before.get(entry.location()).firstRowId());
+                          assertThat(entry.deletionVector()).isNotNull();
+                        });
+              }
+            });
+    Map<String, DataFile> current = files(table.newScan());
+    assertThat(current).hasSize(2);
+    assertThat(current.values()).allSatisfy(file -> assertThat(file.deletionVector()).isNotNull());
+    assertThat(files(table.newScan().useSnapshot(original.snapshotId())).values())
+        .allSatisfy(file -> assertThat(file.deletionVector()).isNull());
   }
 
   private TrackedFile leafReference(ManifestFile manifest) throws IOException {

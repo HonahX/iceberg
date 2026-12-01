@@ -79,11 +79,13 @@ class RootManifestChanges {
     return dv != null ? Delegates.withDataDV(file, dv) : file;
   }
 
-  void writeData(V4ManifestWriter writer, TrackedFile file) {
-    updateData(writer, file, TrackedFileAdapters.asDataFile(file, base.specsById()), null);
+  void writeData(V4ManifestWriter writer, RollingV4ManifestWriter live, TrackedFile file)
+      throws IOException {
+    updateData(writer, live, file, TrackedFileAdapters.asDataFile(file, base.specsById()), null);
   }
 
-  void writeDataManifest(V4ManifestWriter writer, TrackedFile file) throws IOException {
+  void writeDataManifest(V4ManifestWriter writer, RollingV4ManifestWriter live, TrackedFile file)
+      throws IOException {
     if (!dataFilter.containsDeletes() && !deleteFilter.containsDeletes() && newDVs.isEmpty()) {
       writer.existing(file);
       return;
@@ -96,7 +98,7 @@ class RootManifestChanges {
       try (ManifestReader<DataFile> reader = ManifestFiles.read(manifest, io, base.specsById());
           CloseableIterable<ManifestEntry<DataFile>> entries = reader.liveEntries()) {
         for (ManifestEntry<DataFile> entry : entries) {
-          updateData(writer, adapter.wrap(entry), entry.file(), changes);
+          updateData(writer, live, adapter.wrap(entry), entry.file(), changes);
         }
       }
     } else {
@@ -116,7 +118,11 @@ class RootManifestChanges {
               .build()) {
         for (TrackedFile entry : reader) {
           updateData(
-              writer, entry, TrackedFileAdapters.asDataFile(entry, base.specsById()), changes);
+              writer,
+              live,
+              entry,
+              TrackedFileAdapters.asDataFile(entry, base.specsById()),
+              changes);
         }
       }
     }
@@ -125,7 +131,12 @@ class RootManifestChanges {
   }
 
   private void updateData(
-      V4ManifestWriter writer, TrackedFile file, DataFile dataFile, EntryChanges leaf) {
+      V4ManifestWriter writer,
+      RollingV4ManifestWriter live,
+      TrackedFile file,
+      DataFile dataFile,
+      EntryChanges leaf)
+      throws IOException {
     boolean remove = deleteData.test(dataFile);
     DeleteFile oldDV =
         file.deletionVector() != null
@@ -160,9 +171,9 @@ class RootManifestChanges {
       } else {
         leaf.replaced.set(Math.toIntExact(file.tracking().manifestPos()));
       }
-      writer.modify(file, newDV);
+      live.writer().modify(file, newDV);
     } else if (leaf == null) {
-      writer.existing(file);
+      live.writer().existing(file);
     }
   }
 

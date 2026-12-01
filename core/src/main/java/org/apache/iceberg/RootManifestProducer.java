@@ -149,7 +149,7 @@ class RootManifestProducer {
       if (changes == null) {
         data.writer().existing(file);
       } else {
-        changes.writeData(writer, file);
+        changes.writeData(writer, data, file);
       }
     }
 
@@ -178,7 +178,7 @@ class RootManifestProducer {
       if (changes == null) {
         writer.existing(manifest);
       } else {
-        changes.writeDataManifest(writer, manifest);
+        changes.writeDataManifest(writer, data, manifest);
       }
       manifestLocations.add(manifest.location());
     }
