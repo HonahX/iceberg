@@ -36,6 +36,7 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.FileFormat;
+import org.apache.iceberg.FileMetadata;
 import org.apache.iceberg.ManifestFile;
 import org.apache.iceberg.ManifestFiles;
 import org.apache.iceberg.Table;
@@ -123,6 +124,44 @@ public class TestFlinkManifest {
         TestHelpers.assertEquals(posDeleteFiles.get(i), result.deleteFiles()[5 + i]);
       }
     }
+  }
+
+  @Test
+  void roundTripsV4FilesThroughACheckpoint() throws IOException {
+    DataFile data = generateDataFiles(1).get(0);
+    DeleteFile dv =
+        FileMetadata.deleteFileBuilder(table.spec())
+            .ofPositionDeletes()
+            .withPath("file:/deletes.puffin")
+            .withReferencedDataFile(data.location())
+            .withContentOffset(4L)
+            .withContentSizeInBytes(16L)
+            .withFileSizeInBytes(128L)
+            .withRecordCount(1)
+            .build();
+    ManifestOutputFileFactory factory =
+        FlinkManifestUtil.createOutputFileFactory(
+            () -> table, table.properties(), newFlinkJobId(), newOperatorUniqueId(), 1, 1);
+    DeltaManifests checkpoint =
+        FlinkManifestUtil.writeCompletedFiles(
+            WriteResult.builder().addDataFiles(data).addDeleteFiles(dv).build(),
+            () -> factory.create(1L),
+            table.spec(),
+            4);
+
+    WriteResult restored =
+        FlinkManifestUtil.readCompletedFiles(checkpoint, table.io(), table.specs());
+    assertThat(restored.dataFiles())
+        .extracting(DataFile::location)
+        .containsExactly(data.location());
+    assertThat(restored.deleteFiles())
+        .singleElement()
+        .satisfies(
+            file -> {
+              assertThat(file.referencedDataFile()).isEqualTo(data.location());
+              assertThat(file.contentOffset()).isEqualTo(dv.contentOffset());
+              assertThat(file.contentSizeInBytes()).isEqualTo(dv.contentSizeInBytes());
+            });
   }
 
   @Test
