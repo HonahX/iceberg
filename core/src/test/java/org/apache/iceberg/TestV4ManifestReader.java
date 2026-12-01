@@ -1328,7 +1328,7 @@ class TestV4ManifestReader {
 
   @ParameterizedTest
   @FieldSource("MANIFEST_FORMATS")
-  public void statsFilterRecordCountFiltering(FileFormat format) throws IOException {
+  public void readsEmptyFilesOutsideScanPlanning(FileFormat format) throws IOException {
     TrackedFile emptyTrackedFile =
         new TrackedFileStruct(
             ADDED_TRACKING,
@@ -1355,11 +1355,13 @@ class TestV4ManifestReader {
         V4ManifestReader.builder(manifest, IO, TABLE_SCHEMA, UNPARTITIONED_SPECS)
             .metricsConfig(METRICS_CONFIG);
 
-    List<TrackedFile> actualFiles = read(builder);
+    assertThat(read(builder))
+        .extracting(TrackedFile::location)
+        .containsExactly(emptyTrackedFile.location(), FILE_D.location());
 
-    assertThat(actualFiles)
-        .usingComparatorForType(FILE_COMPARATOR, TrackedFile.class)
-        .containsExactly(FILE_D);
+    assertThat(read(builder.forScanPlanning()))
+        .extracting(TrackedFile::location)
+        .containsExactly(FILE_D.location());
   }
 
   @ParameterizedTest
