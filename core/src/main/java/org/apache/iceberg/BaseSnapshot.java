@@ -30,6 +30,7 @@ import org.apache.iceberg.relocated.com.google.common.base.MoreObjects;
 import org.apache.iceberg.relocated.com.google.common.base.Objects;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
+import org.apache.iceberg.relocated.com.google.common.collect.ImmutableMap;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 
@@ -47,6 +48,7 @@ class BaseSnapshot implements Snapshot {
   private final Long firstRowId;
   private final Long addedRows;
   private final String keyId;
+  private final Map<Integer, ConstraintStatus> constraintStatuses;
 
   // lazily initialized
   private transient volatile List<ManifestFile> allManifests = null;
@@ -70,6 +72,36 @@ class BaseSnapshot implements Snapshot {
       Long firstRowId,
       Long addedRows,
       String keyId) {
+    this(
+        sequenceNumber,
+        snapshotId,
+        parentId,
+        timestampMillis,
+        operation,
+        summary,
+        schemaId,
+        manifestList,
+        rootManifest,
+        firstRowId,
+        addedRows,
+        keyId,
+        null);
+  }
+
+  BaseSnapshot(
+      long sequenceNumber,
+      long snapshotId,
+      Long parentId,
+      long timestampMillis,
+      String operation,
+      Map<String, String> summary,
+      Integer schemaId,
+      String manifestList,
+      String rootManifest,
+      Long firstRowId,
+      Long addedRows,
+      String keyId,
+      Map<Integer, ConstraintStatus> constraintStatuses) {
     Preconditions.checkArgument(
         manifestList == null || rootManifest == null,
         "Snapshot %s cannot have both a manifest list and a root manifest",
@@ -102,6 +134,8 @@ class BaseSnapshot implements Snapshot {
     this.firstRowId = firstRowId;
     this.addedRows = firstRowId != null ? addedRows : null;
     this.keyId = keyId;
+    this.constraintStatuses =
+        constraintStatuses != null ? ImmutableMap.copyOf(constraintStatuses) : ImmutableMap.of();
   }
 
   BaseSnapshot(
@@ -126,6 +160,7 @@ class BaseSnapshot implements Snapshot {
     this.firstRowId = null;
     this.addedRows = null;
     this.keyId = null;
+    this.constraintStatuses = ImmutableMap.of();
   }
 
   @Override
@@ -176,6 +211,11 @@ class BaseSnapshot implements Snapshot {
   @Override
   public String keyId() {
     return keyId;
+  }
+
+  @Override
+  public Map<Integer, ConstraintStatus> constraintStatuses() {
+    return constraintStatuses;
   }
 
   private synchronized void cacheManifests(FileIO fileIO) {
@@ -373,7 +413,8 @@ class BaseSnapshot implements Snapshot {
           && Objects.equal(this.schemaId, other.schemaId())
           && Objects.equal(this.firstRowId, other.firstRowId())
           && Objects.equal(this.addedRows, other.addedRows())
-          && Objects.equal(this.keyId, other.keyId());
+          && Objects.equal(this.keyId, other.keyId())
+          && Objects.equal(this.constraintStatuses, other.constraintStatuses());
     }
 
     return false;
@@ -389,7 +430,8 @@ class BaseSnapshot implements Snapshot {
         this.schemaId,
         this.firstRowId,
         this.addedRows,
-        this.keyId);
+        this.keyId,
+        this.constraintStatuses);
   }
 
   @Override
@@ -405,6 +447,7 @@ class BaseSnapshot implements Snapshot {
         .add("first-row-id", firstRowId)
         .add("added-rows", addedRows)
         .add("key-id", keyId)
+        .add("constraint-statuses", constraintStatuses)
         .toString();
   }
 }
