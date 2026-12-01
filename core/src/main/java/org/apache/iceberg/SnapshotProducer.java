@@ -1051,7 +1051,7 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
       Snapshot snapshot, String tableLocation, FileIO io) {
     if (snapshot.rootManifestLocation() != null) {
       ManifestFile root = RootManifestFile.from(snapshot, tableLocation, io);
-      return Sets.newHashSet(V4ManifestReader.readManifestLocations(root, io));
+      return Sets.newHashSet(V4ManifestReader.readManifestLocations(root, tableLocation, io));
     } else {
       return Sets.newHashSet(Iterables.transform(snapshot.allManifests(io), ManifestFile::path));
     }
