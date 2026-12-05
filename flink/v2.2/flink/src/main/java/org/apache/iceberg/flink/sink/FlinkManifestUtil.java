@@ -42,6 +42,7 @@ public class FlinkManifestUtil {
 
   private static final Logger LOG = LoggerFactory.getLogger(FlinkManifestUtil.class);
   private static final Long DUMMY_SNAPSHOT_ID = 0L;
+  private static final int V3_CHECKPOINT_FORMAT_VERSION = 3;
 
   private FlinkManifestUtil() {}
 
@@ -102,6 +103,8 @@ public class FlinkManifestUtil {
       int formatVersion)
       throws IOException {
 
+    // Checkpoints carry standalone data and delete files to the committer, including v3 DVs.
+    int checkpointVersion = formatVersion == 4 ? V3_CHECKPOINT_FORMAT_VERSION : formatVersion;
     ManifestFile dataManifest = null;
     ManifestFile deleteManifest = null;
 
@@ -112,7 +115,7 @@ public class FlinkManifestUtil {
               outputFileSupplier.get(),
               spec,
               Lists.newArrayList(result.dataFiles()),
-              formatVersion);
+              checkpointVersion);
     }
 
     // Write the completed delete files into a newly created delete manifest file.
@@ -121,7 +124,7 @@ public class FlinkManifestUtil {
 
       ManifestWriter<DeleteFile> deleteManifestWriter =
           ManifestFiles.writeDeleteManifest(
-              formatVersion, spec, deleteManifestFile, DUMMY_SNAPSHOT_ID);
+              checkpointVersion, spec, deleteManifestFile, DUMMY_SNAPSHOT_ID);
       try (ManifestWriter<DeleteFile> writer = deleteManifestWriter) {
         for (DeleteFile deleteFile : result.deleteFiles()) {
           writer.add(deleteFile);
@@ -179,7 +182,8 @@ public class FlinkManifestUtil {
                 .add("manifestPath", manifest)
                 .toString();
         LOG.warn(
-            "The iceberg transaction has been committed, but we failed to clean the temporary flink manifests: {}",
+            "The iceberg transaction has been committed, but we failed to clean the temporary flink"
+                + " manifests: {}",
             details,
             e);
       }
