@@ -1162,7 +1162,7 @@ public class TableMetadata implements Serializable {
       Schema current = schemasById.get(currentSchemaId);
       if (current != null && !current.identifierFieldIds().isEmpty()) {
         List<Integer> ids = current.identifierFieldIds().stream().sorted().toList();
-        if (ids.stream().allMatch(id -> eligiblePrimaryKeyField(current, id))) {
+        if (ids.stream().allMatch(id -> ConstraintValidation.isKeyType(current.findType(id)))) {
           constraints.add(
               BaseConstraint.primaryKey(
                   ++lastConstraintId, "primary_key", false, System.currentTimeMillis(), ids));
@@ -1175,13 +1175,6 @@ public class TableMetadata implements Serializable {
                   ? schema
                   : new Schema(schema.schemaId(), schema.columns()));
       schemas.forEach(schema -> schemasById.put(schema.schemaId(), schema));
-    }
-
-    private static boolean eligiblePrimaryKeyField(Schema schema, int id) {
-      return switch (schema.findType(id).typeId()) {
-        case GEOMETRY, GEOGRAPHY, UNKNOWN, FILE -> false;
-        default -> true;
-      };
     }
 
     public Builder setCurrentSchema(Schema newSchema, int newLastColumnId) {
@@ -1203,6 +1196,9 @@ public class TableMetadata implements Serializable {
       Schema schema = schemasById.get(schemaId);
       Preconditions.checkArgument(
           schema != null, "Cannot set current schema to unknown schema: %s", schemaId);
+
+      ConstraintValidation.validateSchemaChange(
+          constraints, schemasById.get(currentSchemaId), schema);
 
       // rebuild all the partition specs and sort orders for the new current schema
       this.specs =
