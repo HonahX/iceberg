@@ -24,7 +24,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.Comparator;
 import java.util.List;
+import java.util.function.BiConsumer;
+import org.apache.iceberg.expressions.Evaluator;
 import org.apache.iceberg.expressions.ManifestEvaluator;
+import org.apache.iceberg.expressions.Projections;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.relocated.com.google.common.annotations.VisibleForTesting;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableSet;
@@ -201,22 +204,55 @@ public class PartitionsTable extends BaseMetadataTable {
     StructLikeMap<Partition> partitions =
         StructLikeMap.create(partitionType, new PartitionComparator(partitionType));
 
-    try (CloseableIterable<ManifestEntry<? extends ContentFile<?>>> entries = planEntries(scan)) {
-      for (ManifestEntry<? extends ContentFile<?>> entry : entries) {
-        Snapshot snapshot = table.snapshot(entry.snapshotId());
-        ContentFile<?> file = entry.file();
-        StructLike key =
-            PartitionUtil.coercePartition(
-                partitionType, table.specs().get(file.specId()), file.partition());
-        partitions
-            .computeIfAbsent(key, () -> new Partition(key, partitionDataTemplate))
-            .update(file, snapshot);
-      }
+    try {
+      forEachPartitionFile(
+          scan,
+          (file, updatedId) -> {
+            StructLike key =
+                PartitionUtil.coercePartition(
+                    partitionType, table.specs().get(file.specId()), file.partition());
+            partitions
+                .computeIfAbsent(key, () -> new Partition(key, partitionDataTemplate))
+                .update(file, table.snapshot(updatedId));
+          });
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
 
     return partitions.values();
+  }
+
+  private static void forEachPartitionFile(
+      StaticTableScan scan, BiConsumer<ContentFile<?>, Long> update) throws IOException {
+    if (scan.snapshot().rootManifestLocation() == null) {
+      try (CloseableIterable<ManifestEntry<?>> entries = planEntries(scan)) {
+        entries.forEach(entry -> update.accept(entry.file(), entry.snapshotId()));
+      }
+      return;
+    }
+
+    Table table = scan.table();
+    LoadingCache<Integer, Evaluator> filters =
+        Caffeine.newBuilder()
+            .build(
+                specId -> {
+                  PartitionSpec spec = transformSpec(scan.tableSchema(), table.specs().get(specId));
+                  return new Evaluator(
+                      spec.partitionType(),
+                      Projections.inclusive(spec, scan.isCaseSensitive()).project(scan.filter()),
+                      scan.isCaseSensitive());
+                });
+    try (CloseableIterable<V4MetadataEntries.Entry> entries =
+        V4MetadataEntries.liveFiles(table, scan.snapshot())) {
+      for (V4MetadataEntries.Entry entry : entries) {
+        ContentFile<?> file = entry.file();
+        if (filters.get(file.specId()).eval(file.partition())) {
+          update.accept(
+              file,
+              entry.modifiedSnapshotId() != null ? entry.modifiedSnapshotId() : entry.snapshotId());
+        }
+      }
+    }
   }
 
   @VisibleForTesting
@@ -337,6 +373,8 @@ public class PartitionsTable extends BaseMetadataTable {
           this.lastUpdatedAt = snapshotCommitTime;
           this.lastUpdatedSnapshotId = snapshot.snapshotId();
         }
+      } else if (lastUpdatedAt == null) {
+        this.specId = file.specId();
       }
 
       switch (file.content()) {

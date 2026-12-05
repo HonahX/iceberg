@@ -28,6 +28,7 @@ public class MetadataTableUtils {
   private static final int MIN_FORMAT_VERSION_WITH_ROOT_MANIFESTS = 4;
   private static final Set<MetadataTableType> V4_TABLES =
       Sets.immutableEnumSet(
+          MetadataTableType.PARTITIONS,
           MetadataTableType.MANIFESTS,
           MetadataTableType.ALL_MANIFESTS,
           MetadataTableType.ENTRIES,
