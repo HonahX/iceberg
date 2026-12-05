@@ -32,6 +32,7 @@ import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.deletes.BaseDVFileWriter;
 import org.apache.iceberg.deletes.DVFileWriter;
 import org.apache.iceberg.encryption.EncryptionUtil;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.CloseableIterator;
@@ -46,6 +47,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class TestV4ManifestTree {
@@ -461,6 +463,46 @@ class TestV4ManifestTree {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("colocated deletion vector");
     assertThat(legacy.currentSnapshot()).isNull();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,true", "true,false", "false,true", "false,false"})
+  void rejectsRelocatedExternalManifest(boolean fast, boolean relativeManifest) throws IOException {
+    DataFile file =
+        DataFiles.builder(table.spec())
+            .withPath(
+                relativeManifest
+                    ? table.location() + "/data/absolute.parquet"
+                    : "data/relative.parquet")
+            .withFileSizeInBytes(123)
+            .withRecordCount(1)
+            .build();
+    ManifestFile external = leaf(null, file);
+    String relative = external.path().substring(table.location().length() + 1);
+    ManifestFile input =
+        relativeManifest
+            ? TrackedFileAdapters.asManifestFile(
+                new Delegates.DelegatingTrackedFile(TrackedFileAdapters.asTrackedFile(external)) {
+                  @Override
+                  public String location() {
+                    return relative;
+                  }
+                })
+            : external;
+    AppendFiles append = fast ? table.newFastAppend() : table.newAppend();
+    append.appendManifest(input);
+    Snapshot pending = append.apply();
+    table.updateLocation().setLocation("s3://moved/table").commit();
+
+    assertThatThrownBy(append::apply)
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("table location changed");
+    assertThatThrownBy(append::commit)
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("table location changed");
+    assertThat(table.currentSnapshot()).isNull();
+    assertThat(table.io().newInputFile(pending.rootManifestLocation()).exists()).isFalse();
+    assertThat(table.io().newInputFile(external.path()).exists()).isTrue();
   }
 
   private TrackedFile leafReference(ManifestFile manifest) throws IOException {

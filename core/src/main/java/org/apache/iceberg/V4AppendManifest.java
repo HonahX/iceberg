@@ -50,9 +50,8 @@ class V4AppendManifest {
   }
 
   static SnapshotSummary.Builder summary(
-      TableOperations ops, ManifestFile manifest, long snapshotId) {
+      TableOperations ops, TableMetadata base, ManifestFile manifest, long snapshotId) {
     validate(manifest);
-    TableMetadata base = ops.current();
     SnapshotSummary.Builder summary = SnapshotSummary.builder();
     int files = 0;
     long rows = 0;

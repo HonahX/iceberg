@@ -120,6 +120,7 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
   private MetricsReporter reporter = LoggingMetricsReporter.instance();
   private volatile Long snapshotId = null;
   private TableMetadata base;
+  private String appendedManifestBase = null;
   // Encryption keys required by the manifest list written in the current commit attempt.
   private FileEncryptionKeys manifestListEncryptionKeys;
   private boolean stageOnly = false;
@@ -334,6 +335,24 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
         file.location());
   }
 
+  SnapshotSummary.Builder summarizeV4AppendManifest(ManifestFile manifest) {
+    TableMetadata current = ops.current();
+    validateAppendedManifestLocation(current);
+    SnapshotSummary.Builder summary =
+        V4AppendManifest.summary(ops, current, manifest, snapshotId());
+    this.appendedManifestBase = current.location();
+    return summary;
+  }
+
+  private void validateAppendedManifestLocation(TableMetadata current) {
+    // Even an absolute leaf path can contain relative paths to data, DVs, or column files.
+    ValidationException.check(
+        appendedManifestBase == null || appendedManifestBase.equals(current.location()),
+        "Cannot append external manifests after the table location changed from %s to %s",
+        appendedManifestBase,
+        current.location());
+  }
+
   RootManifestProducer newRootManifestProducer() {
     return new RootManifestProducer(ops, snapshotId(), createdV4Leaves);
   }
@@ -379,6 +398,7 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
   @Override
   public Snapshot apply() {
     refresh();
+    validateAppendedManifestLocation(base);
     Snapshot parentSnapshot = SnapshotUtil.latestSnapshot(base, targetBranch);
 
     long sequenceNumber = base.nextSequenceNumber();
