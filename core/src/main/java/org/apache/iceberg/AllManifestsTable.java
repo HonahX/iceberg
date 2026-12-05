@@ -80,6 +80,8 @@ public class AllManifestsTable extends BaseMetadataTable {
           REF_SNAPSHOT_ID,
           Types.NestedField.optional(19, "key_metadata", Types.BinaryType.get()));
 
+  private static final Schema V4_SCHEMA = V4ManifestsTable.schema(MANIFEST_FILE_SCHEMA);
+
   AllManifestsTable(Table table) {
     this(table, table.name() + ".all_manifests");
   }
@@ -90,12 +92,12 @@ public class AllManifestsTable extends BaseMetadataTable {
 
   @Override
   public TableScan newScan() {
-    return new AllManifestsTableScan(table(), MANIFEST_FILE_SCHEMA);
+    return new AllManifestsTableScan(table(), schema());
   }
 
   @Override
   public Schema schema() {
-    return MANIFEST_FILE_SCHEMA;
+    return TableUtil.formatVersion(table()) >= 4 ? V4_SCHEMA : MANIFEST_FILE_SCHEMA;
   }
 
   @Override
@@ -126,7 +128,7 @@ public class AllManifestsTable extends BaseMetadataTable {
       Expression rowFilter = filter();
 
       SnapshotEvaluator snapshotEvaluator =
-          new SnapshotEvaluator(rowFilter, MANIFEST_FILE_SCHEMA.asStruct(), isCaseSensitive());
+          new SnapshotEvaluator(rowFilter, tableSchema().asStruct(), isCaseSensitive());
       Iterable<Snapshot> filteredSnapshots =
           Iterables.filter(table().snapshots(), snapshotEvaluator::eval);
 
@@ -136,7 +138,9 @@ public class AllManifestsTable extends BaseMetadataTable {
           Iterables.transform(
               filteredSnapshots,
               snap -> {
-                if (snap.manifestListLocation() != null) {
+                if (snap.rootManifestLocation() != null) {
+                  return V4ManifestsTable.task(table(), snap, tableSchema(), schema(), true);
+                } else if (snap.manifestListLocation() != null) {
                   return new ManifestListReadTask(
                       dataTableSchema,
                       io,
@@ -149,12 +153,17 @@ public class AllManifestsTable extends BaseMetadataTable {
                   return StaticDataTask.of(
                       io.newInputFile(
                           ((BaseTable) table()).operations().current().metadataFileLocation()),
-                      MANIFEST_FILE_SCHEMA,
+                      tableSchema(),
                       schema(),
                       snap.allManifests(io),
-                      manifest ->
-                          manifestFileToRow(
-                              specs.get(manifest.partitionSpecId()), manifest, snap.snapshotId()));
+                      manifest -> {
+                        StaticDataTask.Row row =
+                            manifestFileToRow(
+                                specs.get(manifest.partitionSpecId()), manifest, snap.snapshotId());
+                        return tableSchema().findField("is_root") != null
+                            ? V4ManifestsTable.legacyRow(row)
+                            : row;
+                      });
                 }
               }));
     }
@@ -202,14 +211,18 @@ public class AllManifestsTable extends BaseMetadataTable {
               .project(ManifestFile.schema())
               .build()) {
 
+        boolean v4 = V4ManifestsTable.projectsV4Fields(schema);
         CloseableIterable<StructLike> rowIterable =
             CloseableIterable.transform(
                 manifests,
-                manifest ->
-                    manifestFileToRow(
-                        specs.get(manifest.partitionSpecId()), manifest, referenceSnapshotId));
-
-        StructProjection projection = StructProjection.create(MANIFEST_FILE_SCHEMA, schema);
+                manifest -> {
+                  StaticDataTask.Row row =
+                      manifestFileToRow(
+                          specs.get(manifest.partitionSpecId()), manifest, referenceSnapshotId);
+                  return v4 ? V4ManifestsTable.legacyRow(row) : row;
+                });
+        StructProjection projection =
+            StructProjection.create(v4 ? V4_SCHEMA : MANIFEST_FILE_SCHEMA, schema);
         return CloseableIterable.transform(rowIterable, projection::wrap);
 
       } catch (IOException e) {

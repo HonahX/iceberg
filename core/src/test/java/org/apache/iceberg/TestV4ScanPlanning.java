@@ -26,9 +26,11 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.encryption.EncryptionUtil;
+import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.hadoop.HadoopFileIO;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.OutputFile;
@@ -204,17 +206,7 @@ class TestV4ScanPlanning {
 
   @Test
   void filesMetadataIncludesEachReachableManifest() throws IOException {
-    String name = "metadata";
-    Table table =
-        TestTables.create(
-            tableDir,
-            name,
-            SCHEMA,
-            PartitionSpec.unpartitioned(),
-            SortOrder.unsorted(),
-            3,
-            new TestTables.TestTableOperations(
-                name, tableDir, new HadoopFileIO(new Configuration())));
+    Table table = metadataTable(3);
     DataFiles.Builder builder =
         DataFiles.builder(table.spec()).withFileSizeInBytes(16).withRecordCount(2);
     table.newAppend().appendFile(builder.withPath(FILE_A).build()).commit();
@@ -232,6 +224,125 @@ class TestV4ScanPlanning {
         MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ALL_DATA_FILES);
     assertThat(metadataStrings(all.newScan().select("file_path")))
         .containsExactlyInAnyOrder(FILE_A, FILE_B);
+  }
+
+  @Test
+  void manifestsDescribeMixedSpecLeavesAndDirectData() throws IOException {
+    Table table = metadataTable(4);
+    int oldSpec = table.spec().specId();
+    table.updateSpec().addField("data").commit();
+    PartitionSpec newSpec = table.spec();
+    String location = table.location() + "/metadata/mixed.parquet";
+    V4ManifestWriter leaf =
+        V4ManifestWriter.createLeaf(
+            EncryptionUtil.plainAsEncryptedOutput(table.io().newOutputFile(location)),
+            table.specs(),
+            STATS_TYPE,
+            ImmutableMap.of(),
+            table.schema().schemaId(),
+            null);
+    try (leaf) {
+      leaf.append(dataFile(FILE_A, oldSpec, EMPTY_PARTITION_DATA));
+      leaf.append(dataFile(FILE_B, newSpec.specId(), V4TestHelpers.partition(newSpec, "blue")));
+    }
+
+    table
+        .newFastAppend()
+        .appendManifest(TrackedFileAdapters.asManifestFile(leaf.toTrackedManifest(location)))
+        .appendFile(
+            DataFiles.builder(newSpec)
+                .withPath("s3://bucket/direct.parquet")
+                .withPartition(V4TestHelpers.partition(newSpec, "green"))
+                .withRecordCount(1)
+                .withFileSizeInBytes(9)
+                .build())
+        .commit();
+    Table manifests =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.MANIFESTS);
+    assertThat(
+            metadataValues(
+                manifests.newScan(),
+                "is_root",
+                "content",
+                "partition_spec_id",
+                "partition_summaries",
+                "added_data_files_count",
+                "modified_data_files_count",
+                "replaced_data_files_count"))
+        .containsExactlyInAnyOrder(
+            Arrays.asList(true, null, null, null, 1, 0, 0),
+            Arrays.asList(false, ManifestContent.DATA.id(), null, null, 2, 0, 0));
+  }
+
+  @Test
+  void allManifestsPreserveLegacyAndRootReferences() throws IOException {
+    Table table = metadataTable(3);
+    DataFiles.Builder builder =
+        DataFiles.builder(table.spec()).withRecordCount(1).withFileSizeInBytes(9);
+    table.newAppend().appendFile(builder.withPath(FILE_A).build()).commit();
+    long oldId = table.currentSnapshot().snapshotId();
+    String legacy = table.currentSnapshot().allManifests(table.io()).get(0).path();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newAppend().appendFile(builder.withPath(FILE_B).build()).commit();
+    long newId = table.currentSnapshot().snapshotId();
+    Table manifests =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.MANIFESTS);
+    assertThat(
+            metadataValues(
+                manifests.newScan().useSnapshot(oldId),
+                "path",
+                "is_root",
+                "modified_data_files_count"))
+        .containsExactly(List.of(legacy, false, 0));
+    Table all =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ALL_MANIFESTS);
+    assertThat(metadataValues(all.newScan(), "reference_snapshot_id", "path", "is_root"))
+        .containsExactlyInAnyOrder(
+            List.of(oldId, legacy, false),
+            List.of(newId, legacy, false),
+            List.of(newId, table.currentSnapshot().rootManifestLocation(), true));
+    assertThat(
+            metadataValues(
+                all.newScan().filter(Expressions.equal("reference_snapshot_id", oldId)),
+                "reference_snapshot_id",
+                "is_root"))
+        .containsExactly(List.of(oldId, false));
+  }
+
+  private Table metadataTable(int version) {
+    String name = "metadata";
+    return TestTables.create(
+        tableDir,
+        name,
+        SCHEMA,
+        PartitionSpec.unpartitioned(),
+        SortOrder.unsorted(),
+        version,
+        new TestTables.TestTableOperations(name, tableDir, new HadoopFileIO(new Configuration())));
+  }
+
+  private List<List<Object>> metadataValues(TableScan scan, String... names) throws IOException {
+    TableScan projected = scan.select(names);
+    List<List<Object>> values = Lists.newArrayList();
+    try (CloseableIterable<FileScanTask> tasks = projected.planFiles()) {
+      for (FileScanTask task : tasks) {
+        FileScanTask restored = ScanTaskParser.fromJson(ScanTaskParser.toJson(task), true);
+        try (CloseableIterable<StructLike> rows = restored.asDataTask().rows()) {
+          for (StructLike row : rows) {
+            List<Object> fields = Lists.newArrayList();
+            for (String name : names) {
+              fields.add(
+                  projected
+                      .schema()
+                      .accessorForField(projected.schema().findField(name).fieldId())
+                      .get(row));
+            }
+            values.add(fields);
+          }
+        }
+      }
+    }
+    return values;
   }
 
   private List<String> metadataStrings(TableScan scan) throws IOException {
