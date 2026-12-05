@@ -26,8 +26,16 @@ import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 
 public class MetadataTableUtils {
   private static final int MIN_FORMAT_VERSION_WITH_ROOT_MANIFESTS = 4;
-  private static final Set<MetadataTableType> MANIFEST_INDEPENDENT_TABLES =
+  private static final Set<MetadataTableType> V4_TABLES =
       Sets.immutableEnumSet(
+          MetadataTableType.ENTRIES,
+          MetadataTableType.ALL_ENTRIES,
+          MetadataTableType.FILES,
+          MetadataTableType.DATA_FILES,
+          MetadataTableType.DELETE_FILES,
+          MetadataTableType.ALL_FILES,
+          MetadataTableType.ALL_DATA_FILES,
+          MetadataTableType.ALL_DELETE_FILES,
           MetadataTableType.HISTORY,
           MetadataTableType.SNAPSHOTS,
           MetadataTableType.METADATA_LOG_ENTRIES,
@@ -65,7 +73,7 @@ public class MetadataTableUtils {
 
   private static Table createMetadataTableInstance(
       Table baseTable, String metadataTableName, MetadataTableType type) {
-    if (!MANIFEST_INDEPENDENT_TABLES.contains(type)) {
+    if (!V4_TABLES.contains(type)) {
       TableMetadata metadata = ((BaseTable) baseTable).operations().current();
       if (metadata.formatVersion() >= MIN_FORMAT_VERSION_WITH_ROOT_MANIFESTS
           && metadata.snapshots().stream()

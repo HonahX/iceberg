@@ -120,6 +120,36 @@ class TestV4FileChanges {
   }
 
   @Test
+  void entryMetadataDistinguishesModifiedAndReplaced() throws IOException {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    long added = table.currentSnapshot().snapshotId();
+    table.newRowDelta().validateFromSnapshot(added).addDeletes(dv(A, "entries")).commit();
+    long changed = table.currentSnapshot().snapshotId();
+    Table entries =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ENTRIES);
+    List<Object> actual = Lists.newArrayList();
+    try (CloseableIterable<FileScanTask> tasks =
+        entries.newScan().select("status", "snapshot_id", "modified_snapshot_id").planFiles()) {
+      for (FileScanTask task : tasks) {
+        try (CloseableIterable<StructLike> rows = task.asDataTask().rows()) {
+          rows.forEach(
+              row ->
+                  actual.add(
+                      tuple(
+                          row.get(0, Integer.class),
+                          row.get(1, Long.class),
+                          row.get(2, Long.class))));
+        }
+      }
+    }
+    assertThat(actual)
+        .containsExactlyInAnyOrder(
+            tuple(EntryStatus.REPLACED.id(), changed, null),
+            tuple(EntryStatus.MODIFIED.id(), added, changed));
+  }
+
+  @Test
   void metadataFilesIncludeColocatedDeletionVectors() throws IOException {
     Table table = createTable(4);
     table.newAppend().appendFile(A).commit();

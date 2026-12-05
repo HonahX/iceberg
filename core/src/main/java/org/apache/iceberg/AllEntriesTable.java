@@ -66,7 +66,9 @@ public class AllEntriesTable extends BaseEntriesTable {
     protected CloseableIterable<FileScanTask> doPlanFiles() {
       CloseableIterable<ManifestFile> manifests =
           reachableManifests(snapshot -> snapshot.allManifests(table().io()));
-      return BaseEntriesTable.planFiles(table(), manifests, tableSchema(), schema(), context());
+      return withRootTasks(
+          BaseEntriesTable.planFiles(table(), manifests, tableSchema(), schema(), context()),
+          manifests);
     }
   }
 }

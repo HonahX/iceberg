@@ -27,11 +27,14 @@ import static org.assertj.core.api.Assertions.tuple;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.encryption.EncryptionUtil;
+import org.apache.iceberg.hadoop.HadoopFileIO;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.OutputFile;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableMap;
+import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -197,6 +200,51 @@ class TestV4ScanPlanning {
           .extracting(task -> task.file().location())
           .containsExactlyInAnyOrder(FILE_A, FILE_B);
     }
+  }
+
+  @Test
+  void filesMetadataIncludesEachReachableManifest() throws IOException {
+    String name = "metadata";
+    Table table =
+        TestTables.create(
+            tableDir,
+            name,
+            SCHEMA,
+            PartitionSpec.unpartitioned(),
+            SortOrder.unsorted(),
+            3,
+            new TestTables.TestTableOperations(
+                name, tableDir, new HadoopFileIO(new Configuration())));
+    DataFiles.Builder builder =
+        DataFiles.builder(table.spec()).withFileSizeInBytes(16).withRecordCount(2);
+    table.newAppend().appendFile(builder.withPath(FILE_A).build()).commit();
+    long oldId = table.currentSnapshot().snapshotId();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newAppend().appendFile(builder.withPath(FILE_B).build()).commit();
+
+    Table files =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.DATA_FILES);
+    assertThat(metadataStrings(files.newScan().select("file_path")))
+        .containsExactlyInAnyOrder(FILE_A, FILE_B);
+    assertThat(metadataStrings(files.newScan().useSnapshot(oldId).select("file_path")))
+        .containsExactly(FILE_A);
+    Table all =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ALL_DATA_FILES);
+    assertThat(metadataStrings(all.newScan().select("file_path")))
+        .containsExactlyInAnyOrder(FILE_A, FILE_B);
+  }
+
+  private List<String> metadataStrings(TableScan scan) throws IOException {
+    List<String> values = Lists.newArrayList();
+    try (CloseableIterable<FileScanTask> tasks = scan.planFiles()) {
+      for (FileScanTask task : tasks) {
+        FileScanTask restored = ScanTaskParser.fromJson(ScanTaskParser.toJson(task), true);
+        try (CloseableIterable<StructLike> rows = restored.asDataTask().rows()) {
+          rows.forEach(row -> values.add(row.get(0, String.class)));
+        }
+      }
+    }
+    return values;
   }
 
   private void commitRootManifestSnapshot(TestTables.TestTable table, TrackedFile... entries)

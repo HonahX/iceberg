@@ -31,6 +31,7 @@ public class ScanTaskParser {
   private enum TaskType {
     FILE_SCAN_TASK("file-scan-task"),
     DATA_TASK("data-task"),
+    V4_METADATA_TASK("v4-metadata-task"),
     FILES_TABLE_TASK("files-table-task"),
     ALL_MANIFESTS_TABLE_TASK("all-manifests-table-task"),
     MANIFEST_ENTRIES_TABLE_TASK("manifest-entries-task");
@@ -46,6 +47,8 @@ public class ScanTaskParser {
           !Strings.isNullOrEmpty(value), "Invalid task type name: null or empty");
       if (FILE_SCAN_TASK.typeName().equalsIgnoreCase(value)) {
         return FILE_SCAN_TASK;
+      } else if (V4_METADATA_TASK.typeName().equalsIgnoreCase(value)) {
+        return V4_METADATA_TASK;
       } else if (DATA_TASK.typeName().equalsIgnoreCase(value)) {
         return DATA_TASK;
       } else if (FILES_TABLE_TASK.typeName().equalsIgnoreCase(value)) {
@@ -83,6 +86,9 @@ public class ScanTaskParser {
     if (fileScanTask instanceof StaticDataTask) {
       generator.writeStringField(TASK_TYPE, TaskType.DATA_TASK.typeName());
       DataTaskParser.toJson((StaticDataTask) fileScanTask, generator);
+    } else if (fileScanTask instanceof V4MetadataReadTask v4Task) {
+      generator.writeStringField(TASK_TYPE, TaskType.V4_METADATA_TASK.typeName());
+      V4MetadataReadTaskParser.toJson(v4Task, generator);
     } else if (fileScanTask instanceof BaseFilesTable.ManifestReadTask) {
       generator.writeStringField(TASK_TYPE, TaskType.FILES_TABLE_TASK.typeName());
       FilesTableTaskParser.toJson((BaseFilesTable.ManifestReadTask) fileScanTask, generator);
@@ -116,6 +122,8 @@ public class ScanTaskParser {
     switch (taskType) {
       case FILE_SCAN_TASK:
         return FileScanTaskParser.fromJson(jsonNode, caseSensitive);
+      case V4_METADATA_TASK:
+        return V4MetadataReadTaskParser.fromJson(jsonNode);
       case DATA_TASK:
         return DataTaskParser.fromJson(jsonNode);
       case FILES_TABLE_TASK:

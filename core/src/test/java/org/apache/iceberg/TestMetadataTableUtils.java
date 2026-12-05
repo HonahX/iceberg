@@ -19,7 +19,6 @@
 package org.apache.iceberg;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.File;
@@ -43,26 +42,19 @@ class TestMetadataTableUtils {
   }
 
   @Test
-  void rejectsMetadataTableForRootManifestSnapshot() {
+  void allowsFilesForRootManifestSnapshot() {
     Table table = withRootManifestSnapshot(upgradedV4Table(), SnapshotRef.MAIN_BRANCH);
 
-    assertThatThrownBy(
-            () -> MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.FILES))
-        .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessageContaining(
-            "Metadata tables are not supported for tables with v4 root manifests");
+    assertThat(MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.FILES))
+        .isInstanceOf(FilesTable.class);
   }
 
   @Test
-  void rejectsNoncurrentRootManifestSnapshot() {
+  void allowsFilesForNoncurrentRootManifestSnapshot() {
     Table table = withRootManifestSnapshot(upgradedV4Table(), "b1");
 
-    assertThatThrownBy(
-            () ->
-                MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ALL_FILES))
-        .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessageContaining(
-            "Metadata tables are not supported for tables with v4 root manifests");
+    assertThat(MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ALL_FILES))
+        .isInstanceOf(AllFilesTable.class);
   }
 
   @Test

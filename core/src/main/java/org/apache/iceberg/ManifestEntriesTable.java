@@ -64,6 +64,10 @@ public class ManifestEntriesTable extends BaseEntriesTable {
 
     @Override
     protected CloseableIterable<FileScanTask> doPlanFiles() {
+      if (snapshot().rootManifestLocation() != null) {
+        return CloseableIterable.withNoopClose(
+            V4MetadataReadTask.of(table(), snapshot(), tableType(), schema(), context()));
+      }
       CloseableIterable<ManifestFile> manifests =
           CloseableIterable.withNoopClose(snapshot().allManifests(table().io()));
       return BaseEntriesTable.planFiles(table(), manifests, tableSchema(), schema(), context());
