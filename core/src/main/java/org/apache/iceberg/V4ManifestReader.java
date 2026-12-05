@@ -193,7 +193,9 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
       // uncommitted files cannot have a sequence number or assign first row ID
       return file -> {
         // the reader uses TrackingStruct to read tracking so this cast is safe
-        ((TrackingStruct) file.tracking()).inherit(manifest.snapshotId());
+        if (manifest.snapshotId() != null) {
+          ((TrackingStruct) file.tracking()).inherit(manifest.snapshotId());
+        }
         return file;
       };
     }

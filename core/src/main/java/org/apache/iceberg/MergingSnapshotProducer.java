@@ -334,7 +334,10 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
   protected void add(ManifestFile manifest) {
     Preconditions.checkArgument(
         manifest.content() == ManifestContent.DATA, "Cannot append delete manifest: %s", manifest);
-    if (canInheritSnapshotId() && manifest.snapshotId() == null) {
+    if (ops().current().formatVersion() >= 4) {
+      appendedManifestsSummary.merge(V4AppendManifest.summary(ops(), manifest, snapshotId()));
+      appendManifests.add(manifest);
+    } else if (canInheritSnapshotId() && manifest.snapshotId() == null) {
       Preconditions.checkArgument(
           manifest.firstRowId() == null,
           "Cannot append manifest with assigned first_row_id: %s",

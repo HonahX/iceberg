@@ -72,24 +72,7 @@ class RootManifestProducer {
   }
 
   void appendManifest(ManifestFile manifest) {
-    Preconditions.checkArgument(
-        manifest.formatVersion() == 4 && manifest.content() == ManifestContent.DATA,
-        "Cannot append a non-v4 data manifest: %s",
-        manifest.path());
-    Preconditions.checkArgument(
-        manifest.snapshotId() == null
-            && manifest.firstRowId() == null
-            && manifest.sequenceNumber() == ManifestWriter.UNASSIGNED_SEQ,
-        "Cannot append a manifest with assigned tracking: %s",
-        manifest.path());
-    Preconditions.checkArgument(
-        manifest.existingFilesCount() == 0
-            && manifest.deletedFilesCount() == 0
-            && manifest.modifiedFilesCount() == 0
-            && manifest.replacedFilesCount() == 0
-            && manifest.manifestDeletionVector() == null,
-        "Cannot append a manifest with non-added entries: %s",
-        manifest.path());
+    V4AppendManifest.validate(manifest);
     appendedManifests.add(TrackedFileAdapters.asTrackedFile(manifest));
   }
 
