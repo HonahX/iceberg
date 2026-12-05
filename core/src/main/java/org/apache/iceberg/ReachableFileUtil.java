@@ -28,7 +28,6 @@ import java.util.function.Predicate;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.hadoop.Util;
 import org.apache.iceberg.io.CloseableIterable;
-import org.apache.iceberg.io.CloseableIterator;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
@@ -36,6 +35,7 @@ import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.util.LocationUtil;
+import org.apache.iceberg.util.Pair;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -198,65 +198,110 @@ public class ReachableFileUtil {
       Consumer<ManifestFile> leafVisitor,
       Consumer<ColumnFile> manifestColumnVisitor,
       Consumer<String> contentVisitor) {
-    try (V4ManifestReader reader =
-            V4ManifestReader.builder(manifest, io, new Schema(), Map.of())
-                .tableLocation(tableLocation)
-                .metricsConfig(MetricsConfig.getDefault())
-                .select(
-                    "location",
-                    "tracking",
-                    "manifest_info",
-                    "deletion_vector.location",
-                    "column_files",
-                    "spec_id",
-                    "file_size_in_bytes",
-                    "key_metadata")
-                .build();
-        CloseableIterator<TrackedFile> entries =
-            liveOnly ? reader.iterator() : reader.allEntries()) {
-      while (entries.hasNext()) {
-        TrackedFile file = entries.next();
-        switch (file.contentType()) {
-          case DATA -> {
-            contentVisitor.accept(file.location());
-            if (file.columnFiles() != null) {
-              file.columnFiles().forEach(column -> contentVisitor.accept(column.location()));
+    readTrackedFiles(
+        manifest,
+        tableLocation,
+        io,
+        liveOnly,
+        file -> {
+          switch (file.contentType()) {
+            case DATA -> {
+              contentVisitor.accept(file.location());
+              if (file.columnFiles() != null) {
+                file.columnFiles().forEach(column -> contentVisitor.accept(column.location()));
+              }
+              if (file.deletionVector() != null) {
+                contentVisitor.accept(file.deletionVector().location());
+              }
             }
-            if (file.deletionVector() != null) {
-              contentVisitor.accept(file.deletionVector().location());
+            case DATA_MANIFEST, DELETE_MANIFEST -> {
+              Preconditions.checkArgument(
+                  manifest instanceof RootManifestFile,
+                  "Invalid manifest reference in a leaf manifest: %s",
+                  manifest.path());
+              if (file.columnFiles() != null) {
+                file.columnFiles().forEach(manifestColumnVisitor);
+              }
+              leafVisitor.accept(TrackedFileAdapters.asManifestFile(file));
             }
+            default ->
+                throw new IllegalArgumentException("Invalid manifest entry: " + file.contentType());
           }
-          case DATA_MANIFEST, DELETE_MANIFEST -> {
-            Preconditions.checkArgument(
-                manifest instanceof RootManifestFile,
-                "Invalid manifest reference in a leaf manifest: %s",
-                manifest.path());
-            if (file.columnFiles() != null) {
-              file.columnFiles().forEach(manifestColumnVisitor);
-            }
-            leafVisitor.accept(TrackedFileAdapters.asManifestFile(file));
-          }
-          default ->
-              throw new IllegalArgumentException("Invalid manifest entry: " + file.contentType());
-        }
-      }
+        });
+  }
+
+  static void readTrackedFiles(
+      ManifestFile manifest,
+      String tableLocation,
+      FileIO io,
+      boolean liveOnly,
+      Consumer<TrackedFile> visitor) {
+    try (CloseableIterable<TrackedFile> files =
+        trackedFiles(manifest, tableLocation, io, liveOnly)) {
+      files.forEach(visitor);
     } catch (IOException e) {
       throw new UncheckedIOException("Failed to close manifest: " + manifest.path(), e);
     }
   }
 
+  static CloseableIterable<TrackedFile> trackedFiles(
+      ManifestFile manifest, String tableLocation, FileIO io, boolean liveOnly) {
+    V4ManifestReader reader =
+        V4ManifestReader.builder(manifest, io, new Schema(), Map.of())
+            .tableLocation(tableLocation)
+            .metricsConfig(MetricsConfig.getDefault())
+            .select(
+                "location",
+                "tracking",
+                "manifest_info",
+                "deletion_vector.location",
+                "column_files",
+                "spec_id",
+                "file_size_in_bytes",
+                "key_metadata")
+            .build();
+    return liveOnly ? reader : CloseableIterable.combine(reader::allEntries, reader);
+  }
+
+  /**
+   * Returns manifest and content locations for snapshot expiration. An expired snapshot contributes
+   * candidates, while a retained snapshot protects files. Compare physical locations across all
+   * types before deleting. Manifest lists and statistics are tracked outside manifests.
+   *
+   * @param table table containing the snapshot
+   * @param snapshot snapshot to inspect
+   * @param expired whether the snapshot has been expired
+   * @return potentially repeated physical locations and their types; callers must close the
+   *     iterable
+   */
+  public static CloseableIterable<Pair<String, FileContent>> filesForExpiration(
+      Table table, Snapshot snapshot, boolean expired) {
+    return SnapshotFileTraversal.files(table, snapshot, expired);
+  }
+
   static void visitManifestColumnLocations(
       ColumnFile column, String tableLocation, FileIO io, Consumer<String> visitor) {
+    try (CloseableIterable<Pair<String, FileContent>> files =
+        manifestColumnLocations(column, tableLocation, io)) {
+      files.forEach(file -> visitor.accept(file.first()));
+    } catch (IOException e) {
+      throw new UncheckedIOException(
+          "Failed to close manifest column file: " + column.location(), e);
+    }
+  }
+
+  static CloseableIterable<Pair<String, FileContent>> manifestColumnLocations(
+      ColumnFile column, String tableLocation, FileIO io) {
     Schema schema = manifestColumnLocationProjection(column);
     if (schema.columns().isEmpty()) {
-      return;
+      return CloseableIterable.empty();
     }
 
     Preconditions.checkArgument(
         column.keyMetadata() == null,
         "Cannot read encrypted manifest column file: %s",
         column.location());
-    try (CloseableIterable<TrackedFile> entries =
+    CloseableIterable<TrackedFile> entries =
         InternalData.read(
                 column.fileFormat(), io.newInputFile(column.location(), column.fileSizeInBytes()))
             .project(schema)
@@ -265,27 +310,12 @@ public class ReachableFileUtil {
             .setCustomType(
                 TrackedFile.COLUMN_FILES.type().asListType().elementId(), ColumnFileStruct.class)
             .reuseContainers()
-            .build()) {
-      for (TrackedFile entry : entries) {
-        if (entry.location() != null) {
-          visitor.accept(LocationUtil.resolveLocation(tableLocation, entry.location()));
-        }
-        if (entry.deletionVector() != null) {
-          visitor.accept(
-              LocationUtil.resolveLocation(tableLocation, entry.deletionVector().location()));
-        }
-        if (entry.columnFiles() != null) {
-          entry
-              .columnFiles()
-              .forEach(
-                  file ->
-                      visitor.accept(LocationUtil.resolveLocation(tableLocation, file.location())));
-        }
-      }
-    } catch (IOException e) {
-      throw new UncheckedIOException(
-          "Failed to close manifest column file: " + column.location(), e);
-    }
+            .build();
+    return SnapshotFileTraversal.flatMap(
+        entries,
+        entry ->
+            SnapshotFileTraversal.contentFiles(
+                entry, path -> LocationUtil.resolveLocation(tableLocation, path)));
   }
 
   private static Schema manifestColumnLocationProjection(ColumnFile column) {
@@ -348,6 +378,9 @@ public class ReachableFileUtil {
         .map(PartitionStatisticsFile::path)
         .forEach(statsFileLocations::add);
 
+    if (!statsFileLocations.isEmpty() && TableUtil.formatVersion(table) >= 4) {
+      statsFileLocations.replaceAll(path -> LocationUtil.resolveLocation(table.location(), path));
+    }
     return statsFileLocations;
   }
 }
