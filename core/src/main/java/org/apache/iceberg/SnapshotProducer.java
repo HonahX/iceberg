@@ -113,6 +113,7 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
   private final AtomicInteger manifestCount = new AtomicInteger(0);
   private final AtomicInteger attempt = new AtomicInteger(0);
   private final Map<String, Set<String>> rootToManifestLocations = Maps.newHashMap();
+  private final Set<String> createdV4Leaves = Sets.newHashSet();
   private final long targetManifestSizeBytes;
   private final FileFormat manifestFormat;
   private final Map<String, String> manifestWriterProps;
@@ -323,6 +324,10 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
   protected NewSnapshotMetadata writeRootManifest(
       TableMetadata metadataToUpdate, Snapshot parent, long sequenceNumber) {
     throw new UnsupportedOperationException("v4 writes are not yet implemented");
+  }
+
+  RootManifestProducer newRootManifestProducer() {
+    return new RootManifestProducer(ops, snapshotId(), createdV4Leaves);
   }
 
   protected NewSnapshotMetadata writeManifestList(Snapshot parent, long sequenceNumber) {
@@ -634,8 +639,10 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
         // up the one that actually did succeed.
         Snapshot saved = ops.refresh().snapshot(newSnapshotId.get());
         if (saved != null) {
-          if (cleanupAfterCommit()) {
-            cleanUncommitted(committedManifestPaths(saved));
+          if (cleanupAfterCommit() || !createdV4Leaves.isEmpty()) {
+            Set<String> committed = committedManifestPaths(saved);
+            cleanUncommittedV4Leaves(committed);
+            cleanUncommitted(committed);
           }
 
           // also clean up unused root files created by multiple attempts
@@ -700,7 +707,16 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
       deleteFile(manifestList);
     }
     rootToManifestLocations.clear();
+    cleanUncommittedV4Leaves(EMPTY_SET);
     cleanUncommitted(EMPTY_SET);
+  }
+
+  private void cleanUncommittedV4Leaves(Set<String> committed) {
+    for (String location : Sets.difference(createdV4Leaves, committed)) {
+      deleteFile(location);
+    }
+
+    createdV4Leaves.clear();
   }
 
   private Set<String> committedManifestPaths(Snapshot saved) {

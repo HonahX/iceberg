@@ -41,6 +41,7 @@ class RootManifestProducer {
   private final TableOperations ops;
   private final FileIO io;
   private final long snapshotId;
+  private final Set<String> createdLeaves;
   private final Map<String, String> writerProperties = Map.of();
   private final List<TrackedFile> appendedDataFiles = Lists.newArrayList();
 
@@ -54,7 +55,8 @@ class RootManifestProducer {
   private final Set<String> manifestLocations = Sets.newHashSet();
   private long assignedRowIds = 0;
 
-  RootManifestProducer(TableOperations ops, long snapshotId) {
+  RootManifestProducer(TableOperations ops, long snapshotId, Set<String> createdLeaves) {
+    this.createdLeaves = createdLeaves;
     this.ops = ops;
     this.io = ops.io();
     this.snapshotId = snapshotId;
@@ -103,16 +105,19 @@ class RootManifestProducer {
 
     Preconditions.checkArgument(
         output.keyMetadata().buffer() == null, "Encrypted v4 root manifests are not supported");
+    Set<String> attemptLeaves = Sets.newHashSet();
     try {
       V4ManifestWriter writer =
           newRootWriter(output, base, attemptSequenceNumber, base.nextRowId());
-      try (writer) {
+      try (writer;
+          RollingV4ManifestWriter data =
+              new RollingV4ManifestWriter(writer, ops, base, snapshotId, attemptLeaves)) {
         for (TrackedFile added : appendedDataFiles) {
           TrackedFile file = changes == null ? added : changes.prepareAdded(added);
           if (dataSequenceNumber == null) {
-            writer.append(file);
+            data.writer().append(file);
           } else {
-            writer.appendAtSeq(file, dataSequenceNumber);
+            data.writer().appendAtSeq(file, dataSequenceNumber);
           }
         }
 
@@ -122,7 +127,7 @@ class RootManifestProducer {
         }
 
         if (root != null) {
-          writeExisting(writer, root, changes);
+          writeExisting(writer, data, root, changes);
         }
 
         if (changes != null) {
@@ -133,17 +138,27 @@ class RootManifestProducer {
       }
 
       this.assignedRowIds = writer.assignedRowIds();
-      return writer.toTrackedManifest(rootLocation);
+      TrackedFile result = writer.toTrackedManifest(rootLocation);
+      manifestLocations.addAll(attemptLeaves);
+      createdLeaves.addAll(attemptLeaves);
+      return result;
     } catch (RuntimeException e) {
+      for (String location : attemptLeaves) {
+        Exceptions.suppressExceptions(e, () -> io.deleteFile(location));
+      }
       throw Exceptions.suppressExceptions(e, () -> io.deleteFile(rootLocation));
     }
   }
 
   private void writeExisting(
-      V4ManifestWriter writer, RootMetadata root, RootManifestChanges changes) throws IOException {
+      V4ManifestWriter writer,
+      RollingV4ManifestWriter data,
+      RootMetadata root,
+      RootManifestChanges changes)
+      throws IOException {
     for (TrackedFile file : root.dataFiles()) {
       if (changes == null) {
-        writer.existing(file);
+        data.writer().existing(file);
       } else {
         changes.writeData(writer, file);
       }

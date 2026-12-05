@@ -1072,7 +1072,7 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
       TableMetadata base, Snapshot parent, long sequenceNumber) {
     validateDeleteFilesForVersion(base.formatVersion());
 
-    RootManifestProducer producer = new RootManifestProducer(ops(), snapshotId());
+    RootManifestProducer producer = newRootManifestProducer();
     for (DataFile file : Iterables.concat(newDataFilesBySpec.values())) {
       producer.appendFile(file);
     }
