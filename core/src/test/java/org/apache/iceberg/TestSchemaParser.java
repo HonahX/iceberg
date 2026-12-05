@@ -21,6 +21,7 @@ package org.apache.iceberg;
 import static org.apache.iceberg.types.Types.NestedField.optional;
 import static org.apache.iceberg.types.Types.NestedField.required;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -41,6 +42,19 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 public class TestSchemaParser extends DataTestBase {
+  @Test
+  void rejectsAnExpressionDefaultForAStruct() {
+    String schema =
+        """
+{"type":"struct","fields":[{"id":1,"name":"s","required":false,
+  "type":{"type":"struct","fields":[{"id":2,"name":"label","type":"string","required":false}]},
+  "write-default":{"type":"apply","function":"make_struct","arguments":[]}}]}
+""";
+    assertThatThrownBy(() -> SchemaParser.fromJson(schema))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Cannot evaluate write-default expression");
+  }
+
   @Override
   protected boolean supportsUnknown() {
     return true;

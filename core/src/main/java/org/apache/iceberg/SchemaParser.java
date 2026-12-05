@@ -197,7 +197,12 @@ public class SchemaParser {
 
   private static Literal<?> defaultFromJson(String defaultField, Type type, JsonNode json) {
     if (json.has(defaultField)) {
-      Object value = SingleValueParser.fromJson(type, json.get(defaultField));
+      JsonNode defaultValue = json.get(defaultField);
+      Preconditions.checkArgument(
+          !WRITE_DEFAULT.equals(defaultField) || !defaultValue.has(TYPE),
+          "Cannot evaluate write-default expression: %s",
+          defaultValue);
+      Object value = SingleValueParser.fromJson(type, defaultValue);
       if (type instanceof Types.TimestampNanoType) {
         // Call Expressions.nanos instead of Expressions.lit to prevent overflow
         // https://github.com/apache/iceberg/issues/13160
