@@ -144,7 +144,8 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
                   if (file.snapshotId() != null) {
                     return file;
                   }
-                  return addMetadata(ops, file);
+                  return ManifestFiles.readManifestMetadata(
+                      file, ops.io(), ops.current().specsById());
                 });
     this.targetManifestSizeBytes =
         ops.current()
@@ -943,76 +944,6 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
   static int manifestWriterCount(int workerPoolSize, int fileCount) {
     int limit = IntMath.divide(fileCount, MIN_FILE_GROUP_SIZE, RoundingMode.HALF_UP);
     return Math.max(1, Math.min(workerPoolSize, limit));
-  }
-
-  private static ManifestFile addMetadata(TableOperations ops, ManifestFile manifest) {
-    try (ManifestReader<DataFile> reader =
-        ManifestFiles.read(manifest, ops.io(), ops.current().specsById())) {
-      PartitionSummary stats = new PartitionSummary(ops.current().spec(manifest.partitionSpecId()));
-      int addedFiles = 0;
-      long addedRows = 0L;
-      int existingFiles = 0;
-      long existingRows = 0L;
-      int deletedFiles = 0;
-      long deletedRows = 0L;
-
-      Long snapshotId = null;
-      long maxSnapshotId = Long.MIN_VALUE;
-      for (ManifestEntry<DataFile> entry : reader.entries()) {
-        if (entry.snapshotId() > maxSnapshotId) {
-          maxSnapshotId = entry.snapshotId();
-        }
-
-        switch (entry.status()) {
-          case ADDED:
-            addedFiles += 1;
-            addedRows += entry.file().recordCount();
-            if (snapshotId == null) {
-              snapshotId = entry.snapshotId();
-            }
-            break;
-          case EXISTING:
-            existingFiles += 1;
-            existingRows += entry.file().recordCount();
-            break;
-          case DELETED:
-            deletedFiles += 1;
-            deletedRows += entry.file().recordCount();
-            if (snapshotId == null) {
-              snapshotId = entry.snapshotId();
-            }
-            break;
-        }
-
-        stats.update(entry.file().partition());
-      }
-
-      if (snapshotId == null) {
-        // if no files were added or deleted, use the largest snapshot ID in the manifest
-        snapshotId = maxSnapshotId;
-      }
-
-      return new GenericManifestFile(
-          manifest.path(),
-          manifest.length(),
-          manifest.partitionSpecId(),
-          ManifestContent.DATA,
-          manifest.sequenceNumber(),
-          manifest.minSequenceNumber(),
-          snapshotId,
-          stats.summaries(),
-          null,
-          addedFiles,
-          addedRows,
-          existingFiles,
-          existingRows,
-          deletedFiles,
-          deletedRows,
-          null);
-
-    } catch (IOException e) {
-      throw new RuntimeIOException(e, "Failed to read manifest: %s", manifest.path());
-    }
   }
 
   private static void updateTotal(

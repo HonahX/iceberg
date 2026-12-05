@@ -239,15 +239,6 @@ class BaseSnapshot implements Snapshot {
       throw new IllegalArgumentException("Cannot cache changes: FileIO is null");
     }
 
-    if (allManifests == null && v1ManifestLocations != null) {
-      // if we have a collection of manifest locations, then we need to load them here
-      allManifests =
-          Lists.transform(
-              Arrays.asList(v1ManifestLocations),
-              location ->
-                  new GenericManifestFile(fileIO.newInputFile(location), 0, this.snapshotId));
-    }
-
     if (allManifests == null) {
       // if manifests isn't set, then the manifest list must be read
       this.allManifests =
@@ -268,8 +259,19 @@ class BaseSnapshot implements Snapshot {
     }
   }
 
+  private List<ManifestFile> inlineManifests(FileIO io) {
+    Preconditions.checkArgument(io != null, "Cannot load inline manifests: FileIO is null");
+    return Lists.transform(
+        Arrays.asList(v1ManifestLocations),
+        location -> new GenericManifestFile(location, io.newInputFile(location), 0, snapshotId));
+  }
+
   @Override
   public List<ManifestFile> allManifests(FileIO fileIO) {
+    if (v1ManifestLocations != null) {
+      return inlineManifests(fileIO);
+    }
+
     if (allManifests == null) {
       cacheManifests(fileIO);
     }
@@ -278,6 +280,10 @@ class BaseSnapshot implements Snapshot {
 
   @Override
   public List<ManifestFile> dataManifests(FileIO fileIO) {
+    if (v1ManifestLocations != null) {
+      return inlineManifests(fileIO);
+    }
+
     if (dataManifests == null) {
       cacheManifests(fileIO);
     }
@@ -286,6 +292,10 @@ class BaseSnapshot implements Snapshot {
 
   @Override
   public List<ManifestFile> deleteManifests(FileIO fileIO) {
+    if (v1ManifestLocations != null) {
+      return ImmutableList.of();
+    }
+
     if (deleteManifests == null) {
       cacheManifests(fileIO);
     }
