@@ -117,6 +117,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
   private final Map<Integer, StructProjection> partitionProjections; // by spec ID
   private final Set<Integer> requestedStatsFieldIds;
   private final boolean isUncommitted;
+  private final boolean scanPlanning;
   private final ScanMetrics scanMetrics;
 
   private V4ManifestReader(
@@ -129,6 +130,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
       Map<Integer, StructProjection> partitionProjections,
       Set<Integer> requestedStatsFieldIds,
       boolean isUncommitted,
+      boolean scanPlanning,
       ScanMetrics scanMetrics) {
     this.manifest = manifest;
     this.dv = manifest.manifestDeletionVector();
@@ -140,6 +142,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
     this.partitionProjections = partitionProjections;
     this.requestedStatsFieldIds = requestedStatsFieldIds;
     this.isUncommitted = isUncommitted;
+    this.scanPlanning = scanPlanning;
     this.scanMetrics = scanMetrics;
   }
 
@@ -166,7 +169,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
 
     if (statsFilter != null) {
       files = CloseableIterable.filter(this::incrementSkipCount, files, this::mayMatchFilter);
-    } else {
+    } else if (scanPlanning) {
       files =
           CloseableIterable.filter(
               this::incrementSkipCount, files, file -> file.recordCount() != 0L);
@@ -510,6 +513,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
           partitionProjections(),
           requestedStatsFieldIds,
           isUncommitted,
+          scanPlanning,
           scanMetrics);
     }
 
