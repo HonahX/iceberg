@@ -97,14 +97,11 @@ public class DataTableScan extends BaseTableScan {
   }
 
   private FilePlanner newFilePlanner(Snapshot snapshot) {
-    ManifestFile root = RootManifestFile.from(snapshot, table().location(), table().io());
     FilePlanner planner =
-        new FilePlanner(table().io(), root, tableSchema(), specs())
-            .schemasById(schemas())
+        FilePlanner.forSnapshot(table(), snapshot, tableSchema(), specs())
             .filterData(filter())
             .caseSensitive(isCaseSensitive())
             .scanMetrics(scanMetrics())
-            .tableLocation(table().location())
             .ignoreResiduals(shouldIgnoreResiduals())
             .planWith(shouldPlanWithExecutor() ? planExecutor() : null);
 

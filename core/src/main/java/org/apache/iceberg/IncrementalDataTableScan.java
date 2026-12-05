@@ -24,8 +24,6 @@ import org.apache.iceberg.events.IncrementalScanEvent;
 import org.apache.iceberg.events.Listeners;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
-import org.apache.iceberg.relocated.com.google.common.collect.FluentIterable;
-import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.util.SnapshotUtil;
@@ -40,7 +38,8 @@ class IncrementalDataTableScan extends DataTableScan {
   public TableScan asOfTime(long timestampMillis) {
     throw new UnsupportedOperationException(
         String.format(
-            "Cannot scan table as of time %s: configured for incremental data in snapshots (%s, %s]",
+            "Cannot scan table as of time %s: configured for incremental data in snapshots (%s,"
+                + " %s]",
             timestampMillis, context().fromSnapshotId(), context().toSnapshotId()));
   }
 
@@ -56,7 +55,8 @@ class IncrementalDataTableScan extends DataTableScan {
   public TableScan useSnapshot(long scanSnapshotId) {
     throw new UnsupportedOperationException(
         String.format(
-            "Cannot scan table using scan snapshot id %s: configured for incremental data in snapshots (%s, %s]",
+            "Cannot scan table using scan snapshot id %s: configured for incremental data in"
+                + " snapshots (%s, %s]",
             scanSnapshotId, context().fromSnapshotId(), context().toSnapshotId()));
   }
 
@@ -85,40 +85,12 @@ class IncrementalDataTableScan extends DataTableScan {
     Long toSnapshotId = context().toSnapshotId();
 
     List<Snapshot> snapshots = snapshotsWithin(table(), fromSnapshotId, toSnapshotId);
-    Set<Long> snapshotIds = Sets.newHashSet(Iterables.transform(snapshots, Snapshot::snapshotId));
-    Set<ManifestFile> manifests =
-        FluentIterable.from(snapshots)
-            .transformAndConcat(snapshot -> snapshot.dataManifests(table().io()))
-            .filter(manifestFile -> snapshotIds.contains(manifestFile.snapshotId()))
-            .toSet();
-
-    ManifestGroup manifestGroup =
-        new ManifestGroup(table().io(), manifests)
-            .caseSensitive(isCaseSensitive())
-            .select(scanColumns())
-            .filterData(filter())
-            .filterManifestEntries(
-                manifestEntry ->
-                    snapshotIds.contains(manifestEntry.snapshotId())
-                        && manifestEntry.status() == ManifestEntry.Status.ADDED)
-            .schemasById(schemas())
-            .specsById(table().specs())
-            .ignoreDeleted()
-            .columnsToKeepStats(columnsToKeepStats());
-
-    if (shouldIgnoreResiduals()) {
-      manifestGroup = manifestGroup.ignoreResiduals();
-    }
-
     Listeners.notifyAll(
         new IncrementalScanEvent(
             table().name(), fromSnapshotId, toSnapshotId, filter(), schema(), false));
 
-    if (manifests.size() > 1 && shouldPlanWithExecutor()) {
-      manifestGroup = manifestGroup.planWith(planExecutor());
-    }
-
-    return manifestGroup.planFiles();
+    return new BaseIncrementalAppendScan(table(), tableSchema(), context())
+        .appendFilesFromSnapshots(snapshots);
   }
 
   @Override

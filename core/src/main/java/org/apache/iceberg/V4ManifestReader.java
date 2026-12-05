@@ -119,7 +119,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
   private final Map<Integer, StructProjection> partitionProjections; // by spec ID
   private final Set<Integer> requestedStatsFieldIds;
   private final boolean isUncommitted;
-  private final boolean scanPlanning;
+  private final boolean skipEmptyFiles;
   private final ScanMetrics scanMetrics;
 
   private V4ManifestReader(
@@ -132,7 +132,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
       Map<Integer, StructProjection> partitionProjections,
       Set<Integer> requestedStatsFieldIds,
       boolean isUncommitted,
-      boolean scanPlanning,
+      boolean skipEmptyFiles,
       ScanMetrics scanMetrics) {
     this.manifest = manifest;
     this.dv = manifest.manifestDeletionVector();
@@ -144,7 +144,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
     this.partitionProjections = partitionProjections;
     this.requestedStatsFieldIds = requestedStatsFieldIds;
     this.isUncommitted = isUncommitted;
-    this.scanPlanning = scanPlanning;
+    this.skipEmptyFiles = skipEmptyFiles;
     this.scanMetrics = scanMetrics;
   }
 
@@ -174,7 +174,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
 
     if (statsFilter != null) {
       files = CloseableIterable.filter(this::incrementSkipCount, files, this::mayMatchFilter);
-    } else if (scanPlanning) {
+    } else if (skipEmptyFiles) {
       files =
           CloseableIterable.filter(
               this::incrementSkipCount, files, file -> file.recordCount() != 0L);
@@ -373,6 +373,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
     private Expression rowFilter = Expressions.alwaysTrue();
     private boolean caseSensitive = true;
     private boolean scanPlanning = false;
+    private boolean includeEmptyFiles = false;
     private Set<String> requestedColumns = null;
     private Schema requestedProjection = null;
     private Set<Integer> requestedStatsFieldIds = null;
@@ -441,6 +442,11 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
           requestedColumns == null && requestedProjection == null,
           "Cannot use forScanPlanning() with select(Iterable<String>) or project(Schema)");
       this.scanPlanning = true;
+      return this;
+    }
+
+    Builder includeEmptyFiles() {
+      this.includeEmptyFiles = true;
       return this;
     }
 
@@ -522,7 +528,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
           partitionProjections(),
           requestedStatsFieldIds,
           isUncommitted,
-          scanPlanning,
+          scanPlanning && !includeEmptyFiles,
           scanMetrics);
     }
 
