@@ -128,6 +128,28 @@ public class TestAddFilesProcedure extends ExtensionsTestBase {
   }
 
   @Test
+  void rejectsDuplicatePartitionedImportIntoV4() {
+    createPartitionedFileTable("parquet");
+    createIcebergTable(
+        "id Integer, name String, dept String, subdept String", "PARTITIONED BY (id)");
+    sql("ALTER TABLE %s SET TBLPROPERTIES ('format-version' = '4')", tableName);
+
+    String call =
+        String.format(
+            "CALL %s.system.add_files('%s', 'parquet.`%s`')",
+            catalogName, tableName, fileTableDir.getAbsolutePath());
+    sql(call);
+
+    assertThatThrownBy(() -> sql(call))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("already")
+        .hasMessageContaining("check_duplicate_files");
+    String select = "SELECT id, name, dept, subdept FROM %s ORDER BY id, name, dept, subdept";
+    assertEquals(
+        "Only the first import is visible", sql(select, sourceTableName), sql(select, tableName));
+  }
+
+  @Test
   public void deleteAndAddBackUnpartitioned() {
     createUnpartitionedFileTable("parquet");
 
@@ -351,7 +373,8 @@ public class TestAddFilesProcedure extends ExtensionsTestBase {
     createPartitionedFileTable("orc");
 
     String createIceberg =
-        "CREATE TABLE %s (id Integer, name String, dept String, subdept String) USING iceberg PARTITIONED BY (id)";
+        "CREATE TABLE %s (id Integer, name String, dept String, subdept String) USING iceberg"
+            + " PARTITIONED BY (id)";
 
     sql(createIceberg, tableName);
 
@@ -374,7 +397,8 @@ public class TestAddFilesProcedure extends ExtensionsTestBase {
     createPartitionedFileTable("avro");
 
     String createIceberg =
-        "CREATE TABLE %s (id Integer, name String, dept String, subdept String) USING iceberg PARTITIONED BY (id)";
+        "CREATE TABLE %s (id Integer, name String, dept String, subdept String) USING iceberg"
+            + " PARTITIONED BY (id)";
 
     sql(createIceberg, tableName);
 
@@ -912,8 +936,8 @@ public class TestAddFilesProcedure extends ExtensionsTestBase {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Cannot add data files to target table")
         .hasMessageContaining(
-            "because that table is partitioned, but the number of columns in the provided partition filter (2)"
-                + " is greater than the number of partitioned columns in table (1)");
+            "because that table is partitioned, but the number of columns in the provided partition"
+                + " filter (2) is greater than the number of partitioned columns in table (1)");
   }
 
   @Test
@@ -1191,7 +1215,8 @@ public class TestAddFilesProcedure extends ExtensionsTestBase {
     assertThatThrownBy(
             () ->
                 sql(
-                    "CALL %s.system.add_files(table => '%s', source_table => '%s', parallelism => -1)",
+                    "CALL %s.system.add_files(table => '%s', source_table => '%s', parallelism =>"
+                        + " -1)",
                     catalogName, tableName, sourceTableName))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Parallelism should be larger than 0");
@@ -1293,7 +1318,8 @@ public class TestAddFilesProcedure extends ExtensionsTestBase {
 
   private void createUnpartitionedFileTable(String format) {
     String createParquet =
-        "CREATE TABLE %s (id Integer, name String, dept String, subdept String) USING %s LOCATION '%s'";
+        "CREATE TABLE %s (id Integer, name String, dept String, subdept String) USING %s LOCATION"
+            + " '%s'";
 
     sql(createParquet, sourceTableName, format, fileTableDir.getAbsolutePath());
     Dataset<Row> df = unpartitionedDF();
@@ -1303,8 +1329,8 @@ public class TestAddFilesProcedure extends ExtensionsTestBase {
 
   private void createPartitionedFileTable(String format) {
     String createParquet =
-        "CREATE TABLE %s (id Integer, name String, dept String, subdept String) USING %s PARTITIONED BY (id) "
-            + "LOCATION '%s'";
+        "CREATE TABLE %s (id Integer, name String, dept String, subdept String) USING %s"
+            + " PARTITIONED BY (id) LOCATION '%s'";
 
     sql(createParquet, sourceTableName, format, fileTableDir.getAbsolutePath());
 

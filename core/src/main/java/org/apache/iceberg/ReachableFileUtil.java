@@ -18,13 +18,18 @@
  */
 package org.apache.iceberg;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.TableMetadata.MetadataLogEntry;
 import org.apache.iceberg.hadoop.Util;
+import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.FileIO;
+import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
@@ -129,6 +134,80 @@ public class ReachableFileUtil {
       }
     }
     return manifestListLocations;
+  }
+
+  /**
+   * Visits the locations of live data, delete, and column files in a snapshot. A location may be
+   * visited multiple times when several tracked files refer to the same physical file.
+   *
+   * @param table the table containing the snapshot
+   * @param snapshot the snapshot to inspect
+   * @param visitor consumes each location
+   */
+  public static void visitContentFileLocations(
+      Table table, Snapshot snapshot, Consumer<String> visitor) {
+    if (snapshot.rootManifestLocation() != null) {
+      ManifestFile root = RootManifestFile.from(snapshot, table.location(), table.io());
+      visitManifestLocations(table, root, visitor);
+    } else {
+      snapshot
+          .allManifests(table.io())
+          .forEach(manifest -> visitManifestLocations(table, manifest, visitor));
+    }
+  }
+
+  private static void visitManifestLocations(
+      Table table, ManifestFile manifest, Consumer<String> visitor) {
+    if (manifest.formatVersion() == ManifestInfo.PRE_V4_FORMAT_VERSION) {
+      try (CloseableIterable<String> paths =
+          ManifestFiles.readPaths(manifest, table.io(), table.specs())) {
+        paths.forEach(visitor);
+      } catch (IOException e) {
+        throw new UncheckedIOException("Failed to close manifest: " + manifest.path(), e);
+      }
+      return;
+    }
+
+    try (V4ManifestReader reader =
+        V4ManifestReader.builder(manifest, table.io(), table.schema(), table.specs())
+            .tableLocation(table.location())
+            .metricsConfig(MetricsConfig.getDefault())
+            .select(
+                "location",
+                "tracking",
+                "manifest_info",
+                "deletion_vector.location",
+                "column_files.location",
+                "spec_id",
+                "file_size_in_bytes",
+                "key_metadata")
+            .build()) {
+      for (TrackedFile file : reader) {
+        switch (file.contentType()) {
+          case DATA -> {
+            visitor.accept(file.location());
+            if (file.deletionVector() != null) {
+              visitor.accept(file.deletionVector().location());
+            }
+          }
+          case DATA_MANIFEST, DELETE_MANIFEST -> {
+            Preconditions.checkArgument(
+                manifest instanceof RootManifestFile,
+                "Invalid manifest reference in a leaf manifest: %s",
+                manifest.path());
+            visitManifestLocations(table, TrackedFileAdapters.asManifestFile(file), visitor);
+          }
+          default ->
+              throw new IllegalArgumentException("Invalid manifest entry: " + file.contentType());
+        }
+
+        if (file.columnFiles() != null) {
+          file.columnFiles().forEach(columnFile -> visitor.accept(columnFile.location()));
+        }
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to close manifest: " + manifest.path(), e);
+    }
   }
 
   /**
