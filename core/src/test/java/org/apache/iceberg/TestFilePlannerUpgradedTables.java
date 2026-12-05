@@ -139,6 +139,31 @@ class TestFilePlannerUpgradedTables {
   }
 
   @Test
+  void appliesPreUpgradeEqualityDeletesBySequenceNumber() throws IOException {
+    Table table = createTable(BY_ID, 3);
+    table.newAppend().appendFile(FILE_A).commit();
+    DeleteFile deletes =
+        FileMetadata.deleteFileBuilder(BY_ID)
+            .ofEqualityDeletes(SCHEMA.findField("id").fieldId())
+            .withPath("s3://bucket/data/delete.parquet")
+            .withPartition(FILE_A.partition())
+            .withFileSizeInBytes(32L)
+            .withRecordCount(1)
+            .build();
+    table.newRowDelta().addDeletes(deletes).commit();
+    upgradeToV4(table);
+    table.newAppend().appendFile(FILE_B).commit();
+
+    assertThat(planFiles(table))
+        .extracting(
+            task -> task.file().location(),
+            task -> task.deletes().stream().map(DeleteFile::location).toList())
+        .containsExactlyInAnyOrder(
+            tuple(FILE_A.location(), List.of(deletes.location())),
+            tuple(FILE_B.location(), List.of()));
+  }
+
+  @Test
   void readsPreV4ManifestsWrittenWithDifferentSpecs() throws IOException {
     Table table = createTable(BY_ID, 3);
     table.newFastAppend().appendFile(FILE_A).commit();

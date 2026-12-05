@@ -570,7 +570,7 @@ class TestFilePlanner {
 
   @ParameterizedTest
   @FieldSource("MANIFEST_FORMATS")
-  void deleteManifestInRootUnsupported(FileFormat format) throws IOException {
+  void deleteManifestWithoutInfoRejected(FileFormat format) throws IOException {
     ManifestFile root =
         writeManifest(
             format,
@@ -579,8 +579,8 @@ class TestFilePlanner {
 
     FilePlanner planner = new FilePlanner(fileIO, root, TABLE_SCHEMA, UNPARTITIONED_SPECS);
     assertThatThrownBy(() -> Lists.newArrayList(planner.planFiles()))
-        .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("v3 and earlier deletes are not yet supported");
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Expected a pre-v4 delete manifest: s3://bucket/db/table/deletes.avro");
   }
 
   @ParameterizedTest
