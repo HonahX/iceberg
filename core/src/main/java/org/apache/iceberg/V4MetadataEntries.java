@@ -179,7 +179,7 @@ final class V4MetadataEntries {
     V4ManifestReader reader =
         V4ManifestReader.builder(manifest, io, schema, specs)
             .tableLocation(location)
-            .metricsConfig(MetricsConfig.getDefault())
+            .projectStats(schema.idToName().keySet())
             .build();
     return liveOnly ? reader : CloseableIterable.combine(reader::allEntries, reader);
   }
