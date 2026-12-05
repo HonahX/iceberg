@@ -55,6 +55,7 @@ public class SnapshotParser {
   private static final String FIRST_ROW_ID = "first-row-id";
   private static final String ADDED_ROWS = "added-rows";
   private static final String KEY_ID = "key-id";
+  private static final String CONSTRAINT_STATUSES = "constraint-statuses";
 
   static void toJson(Snapshot snapshot, JsonGenerator generator) throws IOException {
     generator.writeStartObject();
@@ -62,9 +63,7 @@ public class SnapshotParser {
       generator.writeNumberField(SEQUENCE_NUMBER, snapshot.sequenceNumber());
     }
     generator.writeNumberField(SNAPSHOT_ID, snapshot.snapshotId());
-    if (snapshot.parentId() != null) {
-      generator.writeNumberField(PARENT_SNAPSHOT_ID, snapshot.parentId());
-    }
+    JsonUtil.writeLongFieldIfPresent(PARENT_SNAPSHOT_ID, snapshot.parentId(), generator);
     generator.writeNumberField(TIMESTAMP_MS, snapshot.timestampMillis());
 
     // if there is an operation, write the summary map
@@ -99,19 +98,18 @@ public class SnapshotParser {
     }
 
     // schema ID might be null for snapshots written by old writers
-    if (snapshot.schemaId() != null) {
-      generator.writeNumberField(SCHEMA_ID, snapshot.schemaId());
-    }
+    JsonUtil.writeIntegerFieldIfPresent(SCHEMA_ID, snapshot.schemaId(), generator);
 
-    if (snapshot.firstRowId() != null) {
-      generator.writeNumberField(FIRST_ROW_ID, snapshot.firstRowId());
-    }
+    JsonUtil.writeLongFieldIfPresent(FIRST_ROW_ID, snapshot.firstRowId(), generator);
 
-    if (snapshot.addedRows() != null) {
-      generator.writeNumberField(ADDED_ROWS, snapshot.addedRows());
-    }
+    JsonUtil.writeLongFieldIfPresent(ADDED_ROWS, snapshot.addedRows(), generator);
 
     JsonUtil.writeStringFieldIfPresent(KEY_ID, snapshot.keyId(), generator);
+
+    if (!snapshot.constraintStatuses().isEmpty()) {
+      generator.writeFieldName(CONSTRAINT_STATUSES);
+      ConstraintStatusesParser.toJson(snapshot.constraintStatuses(), generator);
+    }
 
     generator.writeEndObject();
   }
@@ -134,10 +132,7 @@ public class SnapshotParser {
       sequenceNumber = JsonUtil.getLong(SEQUENCE_NUMBER, node);
     }
     long snapshotId = JsonUtil.getLong(SNAPSHOT_ID, node);
-    Long parentId = null;
-    if (node.has(PARENT_SNAPSHOT_ID)) {
-      parentId = JsonUtil.getLong(PARENT_SNAPSHOT_ID, node);
-    }
+    Long parentId = JsonUtil.getLongOrNull(PARENT_SNAPSHOT_ID, node);
     long timestamp = JsonUtil.getLong(TIMESTAMP_MS, node);
 
     Map<String, String> summary = null;
@@ -166,7 +161,8 @@ public class SnapshotParser {
         // to ensure that we can read the summary without raising an exception
         if (operation == null) {
           LOG.warn(
-              "Encountered invalid summary for snapshot {}: the field 'operation' is required but missing, setting 'operation' to overwrite",
+              "Encountered invalid summary for snapshot {}: the field 'operation' is required but"
+                  + " missing, setting 'operation' to overwrite",
               snapshotId);
           operation = DataOperations.OVERWRITE;
         }
@@ -179,6 +175,11 @@ public class SnapshotParser {
     Long addedRows = JsonUtil.getLongOrNull(ADDED_ROWS, node);
 
     String keyId = JsonUtil.getStringOrNull(KEY_ID, node);
+
+    Map<Integer, ConstraintStatus> constraintStatuses = null;
+    if (node.hasNonNull(CONSTRAINT_STATUSES)) {
+      constraintStatuses = ConstraintStatusesParser.fromJson(node.get(CONSTRAINT_STATUSES));
+    }
 
     String manifestList = JsonUtil.getStringOrNull(MANIFEST_LIST, node);
     String rootManifest = JsonUtil.getStringOrNull(ROOT_MANIFEST, node);
@@ -196,7 +197,8 @@ public class SnapshotParser {
           rootManifest,
           firstRowId,
           addedRows,
-          keyId);
+          keyId,
+          constraintStatuses);
 
     } else {
       // fall back to an embedded manifest list. pass in the manifest's InputFile so length can be
