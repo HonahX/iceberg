@@ -17,6 +17,7 @@
 
 """Offline checks for the Spark V4 guide. Run with python3 dev/spark-v4/tests/test_guide.py."""
 
+import ast
 import re
 import subprocess
 import unittest
@@ -161,23 +162,51 @@ class TestGuide(unittest.TestCase):
                     arguments.split("·", 1)[1].strip().split(", "), expected
                 )
 
+    def test_native_guide_examples_match_the_runtime_harness(self):
+        page = (GUIDE / "native-metadata.html").read_text(encoding="utf-8")
+        harness = ast.parse((REPO / "dev/spark-v4-e2e.py").read_text(encoding="utf-8"))
+        cases = next(
+            ast.literal_eval(node.value)
+            for node in ast.walk(harness)
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "choices" for t in node.targets)
+        )
+        examples = re.findall(r"--case ([a-z-]+)", page)
+        self.assertCountEqual(
+            examples,
+            ["adaptive-appends", "metadata-tables", "expiration", "shared-vectors"],
+        )
+        self.assertFalse(set(examples) - set(cases))
+        for section in ("vectors", "append", "tables", "expire"):
+            self.assertIn(section, GuidePage(GUIDE / "native-metadata.html").anchors)
+        for title in re.findall(r'<svg[^>]* aria-labelledby="([^"]+)"', page):
+            self.assertRegex(page, rf'<title id="{re.escape(title)}">[^<]+</title>')
+        self.assertEqual(page.count("<svg "), 3)
+
+    def test_native_guide_covers_manifest_backed_relations(self):
+        table_types = (
+            REPO / "core/src/main/java/org/apache/iceberg/MetadataTableType.java"
+        ).read_text(encoding="utf-8")
+        members = re.search(r"enum MetadataTableType\s*\{([^;]+);", table_types)[1]
+        names = {name.strip().lower() for name in members.split(",")}
+        independent = {"history", "metadata_log_entries", "snapshots", "refs"}
+        page = (GUIDE / "native-metadata.html").read_text(encoding="utf-8")
+        section = page.split('id="tables"', 1)[1].split("</tbody>", 1)[0]
+        documented = set(re.findall(r"<code>([a-z_]+)</code>", section))
+        self.assertEqual(names - independent, documented)
+
     def test_each_implementation_commit_has_a_draft_and_tests(self):
         review = GUIDE / "review.html"
         page = GuidePage(review)
         base = re.search(
             r'data-stack-base="([a-f0-9]{40})"', review.read_text(encoding="utf-8")
         ).group(1)
-        # Freeze the reviewed interval at the guide's revision even if main advances.
+        # Work in progress can be validated before recording the guide revision.
+        path = review.relative_to(REPO).as_posix()
         revision = (
-            git(
-                "log",
-                "-1",
-                "--diff-filter=A",
-                "--format=%H",
-                "--",
-                review.relative_to(REPO).as_posix(),
-            )
-            or "HEAD"
+            "HEAD"
+            if git("status", "--porcelain", "--", path)
+            else git("log", "-1", "--format=%H", "--", path)
         )
         commits = git(
             "rev-list", "--reverse", "--first-parent", f"{base}..{revision}"

@@ -27,6 +27,7 @@
 <body>
 <header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html" aria-current="page">Read & write</a>
 <a href="operations.html">SQL & procedures</a>
+<a href="native-metadata.html">Manifests &amp; retention</a>
 <a href="community.html">Specification & community</a>
 <a href="review.html">Build & review</a>
 </nav></div></header>
@@ -110,6 +111,7 @@ INSERT INTO local.db.orders VALUES (5, 'open');</code></pre>
 <p>A query picks a snapshot, including for time travel. Its metadata selects the planning path. A snapshot from before an upgrade can still use a manifest list. A later snapshot can use a Parquet root containing direct data entries and references to older manifests. File-level statistics can rule out files. Spark still applies the row predicate to the rows it reads.</p>
 <p>A scan task describes one data file, a byte range, and the deletes to apply. For a colocated deletion vector (DV), the data entry identifies a byte range in a Puffin file. Its bitmap gives the positions to skip within that data file. A manifest DV instead hides entries in a leaf manifest. The two bitmaps address different files.</p>
 <p>The SQL metadata table <code>orders.snapshots</code> exposes the root or manifest-list path. Tables such as <code>files</code>, <code>entries</code> and <code>partitions</code> still depend on legacy manifest enumeration. For the working local example, the harness opens the root as ordinary Parquet using the committed path.</p>
+<p>See how Spark reads the metadata relations and how a writer chooses direct rows or leaf manifests in the <a href="native-metadata.html">manifest and retention guide</a>.</p>
 <h2 id="change">Change one row</h2>
 <figure><figcaption>Updating one row in a file</figcaption><div class="diagram"><svg viewBox="0 0 880 180" role="img" aria-label="Copy-on-write commits a replacement file. Merge-on-read attaches a deletion vector to the old file and adds the new row.">
 <title>Copy-on-write commits a replacement file. Merge-on-read attaches a deletion vector to the old file and adds the new row.</title>
@@ -168,6 +170,6 @@ INSERT INTO local.db.orders VALUES (5, 'open');</code></pre>
 <div class="boxes"><section class="box"><h3>SQL reference</h3><p>Find an operation’s prerequisites, SDK path, and verification status.</p><a href="operations.html">Explore commands and procedures</a></section><section class="box"><h3>Review the implementation</h3><p>Build the runtime, repeat the SQL checks, and trace each local commit to its tests.</p><a href="review.html">Open the build and review guide</a></section></div>
 <p><a href="../../format/spec.md">Format specification</a> · <a href="../../core/src/main/java/org/apache/iceberg/SnapshotProducer.java">Snapshot commit path</a> · <a href="../../core/src/main/java/org/apache/iceberg/FilePlanner.java">V4 file planner</a></p>
 </main>
-<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · November 30, 2026</footer>
+<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · December 1, 2026</footer>
 </body>
 </html>

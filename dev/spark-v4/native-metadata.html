@@ -1,0 +1,129 @@
+<!doctype html>
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Manifest trees, metadata tables and expiration · Iceberg V4 on Spark</title>
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
+<a href="operations.html">SQL & procedures</a>
+<a href="native-metadata.html" aria-current="page">Manifests &amp; retention</a>
+<a href="community.html">Specification & community</a>
+<a href="review.html">Build & review</a>
+</nav></div></header>
+<main>
+<h1>Manifest trees, metadata tables and expiration</h1>
+<p class="lead">A Spark executor writes rows to a data file. The Spark driver uses Iceberg to commit a description of that file. That distinction lets an append reorganize thousands of file descriptions, or an expiration reclaim old files, while a reader on a retained snapshot sees the same rows.</p>
+<div class="toc"><a href="#vectors">Two kinds of position</a> <a href="#append">Append design</a> <a href="#tables">Metadata tables</a> <a href="#expire">Snapshot expiration</a> <a href="#exercise">Try it locally</a></div>
+<h2 id="vectors">What does a position refer to?</h2>
+<p>Suppose leaf slot 1 describes file B. Setting bit 1 in the leaf reference’s <code>manifest_info.dv</code> removes the entire entry for B from this snapshot. A data file’s <code>deletion_vector</code> points to a Puffin blob containing row positions within that data file. Two data files can use separate byte ranges in the same Puffin container.</p>
+<figure><figcaption>Two independent ways to hide a position</figcaption><div class="diagram"><svg viewBox="0 0 920 220" role="img" aria-labelledby="positions-title"><title id="positions-title">Two independent ways to hide a position</title>
+<defs><marker id="positions-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9" stroke="#47695f" fill="none"/></marker></defs>
+<path d="M194 104 H211 V53 H237" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#positions-arrow)"/>
+<path d="M194 104 H211 V166 H237" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#positions-arrow)"/>
+<path d="M464 53 H510" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#positions-arrow)"/>
+<path d="M464 166 H510" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#positions-arrow)"/>
+<path d="M705 53 H722 V104 H739" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#positions-arrow)"/>
+<path d="M705 166 H722 V115 H739" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#positions-arrow)"/>
+<g transform="translate(8 72)"><rect width="186" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Snapshot root</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">A Parquet metadata file</text></g>
+<g transform="translate(240 17)"><rect width="224" height="72" rx="8" fill="#f5e9d6" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Leaf reference</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Inline mask hides slot 1</text></g>
+<g transform="translate(240 130)"><rect width="224" height="72" rx="8" fill="#d6e9de" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Direct file entry</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Live file C has a row DV</text></g>
+<g transform="translate(513 17)"><rect width="192" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Leaf on disk</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Slot 0 → A   ·   Slot 1 → B</text></g>
+<g transform="translate(513 130)"><rect width="192" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Puffin container</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Read C’s offset and length</text></g>
+<g transform="translate(742 72)"><rect width="171" height="72" rx="8" fill="#d6e9de" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Spark result</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">All of A + live rows of C</text></g>
+</svg></div></figure>
+<p>The cumulative manifest mask answers which file entries are live. If a previous commit’s reason for retirement is absent, the cumulative mask alone cannot tell an entries scan whether the file was deleted or replaced. <code>tracking.deleted_positions</code> and <code>tracking.replaced_positions</code> answer which entries changed in one snapshot. Replacing a row DV records the old descriptor as REPLACED and the updated descriptor as MODIFIED. Their row IDs continue to identify the same data. A subsequent append can drop the change-specific masks while retaining cumulative visibility. <a href="../../format/spec.md">Tracked files and manifest deletion vectors in the specification</a></p>
+<p>For example, let the leaf store A, B and C at slots 0, 1 and 2. Replacing B’s row vector sets slot 1 in the cumulative mask and in that commit’s replaced positions. A later commit deleting A sets slot 0. Its cumulative mask now contains 0 and 1, while its deleted positions contain only 0. C remains visible in both snapshots. Reading the earlier root still produces the earlier result.</p>
+<h2 id="append">When does an append create or merge leaves?</h2>
+<p>The original adaptive-tree design starts small tables with file entries directly in the root. As metadata grows, a writer can group entries in leaf manifests and make the root point at those leaves. The design appendix discusses buffering, size estimates, retirement clustering and rewriting versus masking. The merged specification defines the on-disk contract. For example, a newly written V4 leaf contains only data entries, each of which can carry a row DV. A root can also reference older data and delete manifests. <a href="https://docs.google.com/document/d/1k4x8utgh41Sn1tr98eynDKCWq035SV_f75rtNHcerVw/edit">Original proposal and adaptive write appendix</a> · <a href="https://lists.apache.org/thread/qch7jjnwb8pm49lt3h7lqfxj82hlg8ps">Community vote result</a> · <a href="https://github.com/apache/iceberg/pull/16025">Merged specification</a></p>
+<figure><figcaption>Fast append reuses leaves. Merge append may pack small leaves together.</figcaption><div class="diagram"><svg viewBox="0 0 920 220" role="img" aria-labelledby="append-title"><title id="append-title">Fast append reuses leaves. Merge append may pack small leaves together.</title>
+<defs><marker id="append-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9" stroke="#47695f" fill="none"/></marker></defs>
+<path d="M190 109 H209 V50 H229" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#append-arrow)"/>
+<path d="M190 109 H209 V168 H229" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#append-arrow)"/>
+<path d="M445 50 H499" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#append-arrow)"/>
+<path d="M445 168 H499" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#append-arrow)"/>
+<path d="M679 168 H719" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#append-arrow)"/>
+<g transform="translate(8 73)"><rect width="182" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Previous root</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Direct rows + L1 + L2</text></g>
+<g transform="translate(232 14)"><rect width="213" height="72" rx="8" fill="#d6e9de" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Streaming fast append</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Carry L1 + L2 and their masks</text></g>
+<g transform="translate(232 132)"><rect width="213" height="72" rx="8" fill="#f5e9d6" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Batch merge append</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Choose eligible small leaves</text></g>
+<g transform="translate(502 14)"><rect width="177" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Fresh root</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Reuse old leaf paths</text></g>
+<g transform="translate(502 132)"><rect width="177" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Apply masks</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Copy live entries and DVs</text></g>
+<g transform="translate(722 132)"><rect width="189" height="72" rx="8" fill="#d6e9de" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Fresh root</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Direct rows or new leaves</text></g>
+</svg></div></figure>
+<div class="scroll"><table><thead><tr><th>Input or operation</th><th>Local writer policy</th><th>What a reader can rely on</th></tr></thead><tbody>
+<tr><td>Append individual files</td><td>Start in the root. Sample buffered Parquet metadata bytes and roll further descriptors into native leaves when the configured target is reached.</td><td>The target is approximate. Oversize entries remain valid. Newly added rows receive unique IDs across direct rows and leaves.</td></tr>
+<tr><td>Fast append</td><td>Carry older leaf references forward, including cumulative masks. Spark Structured Streaming selects this path with <code>use-merge-append-for-streaming=false</code>.</td><td>The same physical leaves may remain reachable across several snapshots. Masked data stays hidden.</td></tr>
+<tr><td>Merge append</td><td>When manifest merging is enabled and enough small eligible leaves fit together, flatten their live entries. The rolling writer places them in the root or new leaves. Spark batch append uses this path.</td><td>Surviving files keep their tracking, row IDs and colocated DVs. A reader pinned to the preceding root still sees its original tree.</td></tr>
+<tr><td>Externally supplied manifest</td><td>The public <code>AppendFiles.appendManifest</code> contract admits additions. The caller supplies an uncommitted native data leaf. Existing, retired or already assigned entries belong to the table’s existing tree.</td><td>Retries can reassign inherited tracking on a new root. A table relocation after validation requires a fresh external-manifest append, even for an absolute leaf that can contain relative child paths. Caller-supplied leaves survive a rejected append.</td></tr>
+<tr><td>Mixed partition specs or older manifests</td><td>Resolve partitions using each entry’s spec. A V4 leaf spanning multiple specs has a null manifest-level <code>spec_id</code>. Retain references to pre-V4 data and delete manifests with their original format.</td><td>An upgrade preserves the meaning of historical row deletes and the ability to read earlier snapshots.</td></tr>
+</tbody></table></div>
+<p>A merge considers at most one group of native leaves whose combined physical size fits the target. Live MODIFIED descriptors can roll into a leaf. The writer keeps terminal change records in the root or in the changed leaf reference’s per-snapshot masks.</p>
+<p>The local implementation uses <code>commit.manifest.target-size-bytes</code> (default 8 MiB), <code>commit.manifest.min-count-to-merge</code> and <code>commit.manifest-merge.enabled</code>. It checks actual buffered bytes periodically. The proposal’s per-status pools and size-estimation heuristics are alternative implementation choices. Column overlays and encryption have separate capability requirements. <a href="../../core/src/main/java/org/apache/iceberg/RollingV4ManifestWriter.java">Rolling writer</a> · <a href="../../core/src/main/java/org/apache/iceberg/RootManifestProducer.java">Root assembly and leaf selection</a> · <a href="../../api/src/main/java/org/apache/iceberg/AppendFiles.java">Public append contract</a></p>
+<h2 id="tables">What is one row in a metadata table?</h2>
+<p>Metadata tables expose the catalog’s file inventory to SQL. Their rows have different units. A count of data file records includes rows later hidden by a DV. Reading the table itself applies those row deletes.</p>
+<div class="scroll"><table><thead><tr><th>Spark relation</th><th>One row represents</th><th>Question it answers</th></tr></thead><tbody>
+<tr><td><code>files</code>, <code>data_files</code>, <code>delete_files</code></td><td>A live content descriptor. The delete view includes a logical positional-delete descriptor for a colocated row DV. Distinct byte ranges can have the same Puffin path.</td><td>Which data and deletes apply to the selected snapshot?</td></tr>
+<tr><td><code>entries</code></td><td>A tracked data entry, or a legacy manifest entry. Status distinguishes ADDED, EXISTING, DELETED, REPLACED and MODIFIED. The entry’s creation and modification can belong to different snapshots.</td><td>Was the data file added, removed, or updated in place?</td></tr>
+<tr><td><code>manifests</code></td><td>A physical root or referenced leaf. A root can describe direct data and several manifest types. A mixed-spec leaf has no single partition spec.</td><td>Which metadata files make up this snapshot’s tree?</td></tr>
+<tr><td><code>all_files</code>, <code>all_data_files</code>, <code>all_delete_files</code>, <code>all_entries</code>, <code>all_manifests</code></td><td>The corresponding inventory across retained history. The same data path can appear in more than one metadata entry. <code>all_manifests.reference_snapshot_id</code> identifies a referencing snapshot.</td><td>Where did an earlier descriptor appear? The all-files and all-entries views deduplicate shared leaves in the same tracking and mask state. A per-snapshot root can contribute its own direct records.</td></tr>
+<tr><td><code>partitions</code></td><td>Aggregated live data and delete descriptors for a partition. Includes empty files and the snapshot that most recently changed a contributing descriptor, when retained.</td><td>Which partitions hold rows or row deletes?</td></tr>
+<tr><td><code>position_deletes</code></td><td>One deleted row position in a data file. Planning passes the physical Puffin byte range to the reader. A manifest bitmap contributes no row here.</td><td>Which individual positions will a merge-on-read scan suppress?</td></tr>
+</tbody></table></div>
+<p>Spark resolves a name such as <code>orders.files</code> through its catalog. Core picks the snapshot and builds a metadata scan task with the requested columns, table schema and partition specs. An executor follows the root and its leaves, then converts each selected descriptor into a SQL row. The partitions view aggregates descriptors by partition. The position-deletes view instead plans byte ranges for the engine to read from delete files. <a href="../../core/src/main/java/org/apache/iceberg/V4MetadataReadTask.java">Serializable metadata scan task</a> · <a href="../../core/src/main/java/org/apache/iceberg/V4MetadataEntries.java">Entry traversal</a> · <a href="../../core/src/main/java/org/apache/iceberg/V4ManifestsTable.java">Manifest rows and counts</a> · <a href="../../core/src/main/java/org/apache/iceberg/PositionDeletesTable.java">Position-delete planning</a></p>
+<pre><code>SELECT partition, record_count, position_delete_record_count FROM local.db.orders.partitions;
+SELECT file_path, pos, delete_file_path, content_offset FROM local.db.orders.position_deletes;
+SELECT status, snapshot_id, modified_snapshot_id FROM local.db.orders.entries;
+SELECT reference_snapshot_id, path, is_root FROM local.db.orders.all_manifests;</code></pre>
+<p>Typed field counts and bounds can populate the existing metrics columns. Native <code>content_stats.total_bytes</code> estimates uncompressed size. The legacy <code>column_sizes</code> map measures compressed on-disk bytes and stays null when that measurement is unavailable.</p>
+<p>Native file and entry scans currently reject both data entries with column files and leaves with a manifest column overlay. The manifests view can still list the leaf descriptor recorded in the root. Reading replacement manifest columns requires applying values from a sidecar file by entry position. The retention walker protects both the base and overlay paths when either might still be needed.</p>
+<h2 id="expire">Which physical files can expiration delete?</h2>
+<p>Iceberg first commits the removal of selected snapshots from table metadata. A tag or branch can keep an old snapshot alive. For mixed histories, cleanup must walk the retained legacy manifest lists and native roots, including referenced leaves, column files and row DVs. The comparison operates on physical paths because deleting a Puffin container destroys every byte range it holds.</p>
+<figure><figcaption>Subtract retained physical paths before deleting expired files</figcaption><div class="diagram"><svg viewBox="0 0 920 220" role="img" aria-labelledby="expiry-title"><title id="expiry-title">Subtract retained physical paths before deleting expired files</title>
+<defs><marker id="expiry-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9" stroke="#47695f" fill="none"/></marker></defs>
+<path d="M205 50 H247" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#expiry-arrow)"/>
+<path d="M205 168 H247" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#expiry-arrow)"/>
+<path d="M472 50 H492 V100 H517" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#expiry-arrow)"/>
+<path d="M472 168 H492 V117 H517" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#expiry-arrow)"/>
+<path d="M689 106 H735" stroke="#47695f" stroke-width="2" fill="none" marker-end="url(#expiry-arrow)"/>
+<g transform="translate(7 14)"><rect width="198" height="72" rx="8" fill="#f5e9d6" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Selected snapshot</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Candidate root, leaves, blobs</text></g>
+<g transform="translate(7 132)"><rect width="198" height="72" rx="8" fill="#d6e9de" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Every retained snapshot</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Main, branches and tags</text></g>
+<g transform="translate(250 14)"><rect width="222" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Candidate paths</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">R2, L, data B, shared.puffin</text></g>
+<g transform="translate(250 132)"><rect width="222" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Protected paths</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">R1, R3, L, data A, shared.puffin</text></g>
+<g transform="translate(520 70)"><rect width="169" height="72" rx="8" fill="#ffffff" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Subtract by path</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Compare both sets</text></g>
+<g transform="translate(738 70)"><rect width="171" height="72" rx="8" fill="#f5e9d6" stroke="#a6bcb0"/><text x="14" y="29" font-family="Arial,sans-serif" font-size="16" font-weight="bold" fill="#193d3f">Delete</text><text x="14" y="53" font-family="Arial,sans-serif" font-size="13" fill="#3a5555">Only R2 and data B</text></g>
+</svg></div></figure>
+<p>The core implementation keeps the candidate paths in memory, then subtracts retained paths. Native file metadata scans schedule a task per root, so one large tree can limit parallelism. The Java expiration API distinguishes <code>NONE</code>, <code>METADATA_ONLY</code> and <code>ALL</code>. Spark’s <code>expire_snapshots</code> procedure reports deletion counts by file type. In its results, a native root is a manifest. An older Avro manifest list remains a manifest list. Orphan removal starts with a filesystem listing and compares candidates with retained references. Its <code>dry_run</code> option returns the candidate paths.</p>
+<pre><code>CALL local.system.expire_snapshots(table =&gt; 'db.orders',
+    snapshot_ids =&gt; array(123456789L), stream_results =&gt; true);
+CALL local.system.remove_orphan_files(table =&gt; 'db.orders', dry_run =&gt; true);</code></pre>
+<p>Use the ID of an eligible snapshot in your own test warehouse. When expiration also removes unused metadata, it must keep a partition spec referenced by a retained DELETED or REPLACED entry. An entries query can still decode that record after its data file has become unreachable. With <code>stream_results</code> Spark delivers the resulting paths to the driver incrementally. Executor tasks stream manifest entries, though one unusually large snapshot can still dominate a partition. If a retained tree cannot be read, the comparison fails before deleting candidates. Snapshot removal has already been committed at that point. Core can also skip physical cleanup if another table commit arrives during planning. Unreachable files can be reclaimed by a later orphan sweep after the retention interval. <a href="../../core/src/main/java/org/apache/iceberg/RemoveSnapshots.java">Core expiration</a> · <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/actions/ExpireSnapshotsSparkAction.java">Spark expiration action</a> · <a href="https://github.com/apache/iceberg/pull/19006">Upstream core guard</a> · <a href="https://github.com/apache/iceberg/pull/19016">Upstream Spark guard for rooted snapshots</a></p>
+<h2 id="exercise">Run the local scenarios</h2>
+<p>Build the shaded Spark 4.1 runtime from the branch. Each case creates its own table in the temporary SQLite catalog. Keep the warehouse to inspect the Parquet roots, physical Puffin files and the catalog metadata pointer.</p>
+<pre><code>uv run dev/spark-v4-e2e.py spark/v4.1/spark-runtime/build/libs/iceberg-spark-runtime-4.1_2.13-*.jar \
+  --case adaptive-appends --case metadata-tables --case expiration --case shared-vectors \
+  --work-dir build/v4-native-demo</code></pre>
+<p>The append case sets a deliberately tiny target to exercise the rolling writer with a handful of rows, then raises it to exercise compaction. The expiration case tags an early snapshot, discards a middle snapshot and reads the tagged and current tables again. The shared-vectors case writes two real vectors into one Puffin file, replaces one, expires their earlier snapshot and checks the other range is still readable. <a href="review.html#run">Build instructions and verification report</a> · <a href="../spark-v4-e2e.py">Executable scenarios</a></p>
+</main>
+<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · December 1, 2026</footer>
+</body>
+</html>

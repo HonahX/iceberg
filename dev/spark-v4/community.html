@@ -27,12 +27,13 @@
 <body>
 <header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
 <a href="operations.html">SQL & procedures</a>
+<a href="native-metadata.html">Manifests &amp; retention</a>
 <a href="community.html" aria-current="page">Specification & community</a>
 <a href="review.html">Build & review</a>
 </nav></div></header>
 <main>
 <h1>Specification and parallel community work</h1>
-<p class="lead">On November 30, 2026, upstream main described V4 as under active development. Individual changes already have community votes and merged specification text. The table below ties each feature to that evidence and to the behavior of this local branch.</p>
+<p class="lead">On December 1, 2026, upstream main described V4 as under active development. Individual changes already have community votes and merged specification text. The table below ties each feature to that evidence and to the behavior of this local branch.</p>
 <div class="toc"><a href="#features">Adopted changes</a> <a href="#parallel">Parallel proposals</a> <a href="#history">Implementation history</a></div>
 <h2 id="features">Changes already in the specification</h2>
 <div class="scroll"><table>
@@ -64,6 +65,9 @@
 <tr><td>FILE and derived columns</td><td><a href="https://github.com/apache/iceberg/pull/18935">#18935</a> · <a href="https://github.com/apache/iceberg/issues/15923">#15923</a></td><td>Follow FILE integration and the wider derived-column discussion separately from ratified stats-only definitions.</td></tr>
 </tbody></table></div>
 <p>The November dev archive contained an active vote on recording root size and a separate vote on future ORC writes. The local branch uses the merged specification as its wire contract. <a href="https://lists.apache.org/thread/0sy2yr8x3tx1nljoqbngljro8opl3nf8">Root manifest size vote</a> · <a href="https://lists.apache.org/thread/38wlgf3jrkhs7hmgtnyr2b0bnxommrv6">ORC vote</a> · <a href="https://lists.apache.org/list.html?dev@iceberg.apache.org">Apache dev archive</a></p>
+<h3>Parallel work on native manifests and retention</h3>
+<p>On December 1, local main matched the public main at <code>93b755334</code>. The original proposal and vote establish the tree design. The merged specification defines file status, inheritance, mask and row-DV behavior. The local writer’s rolling and merge thresholds are SDK decisions. <a href="native-metadata.html#append">Design comparison and local behavior</a> · <a href="https://github.com/apache/iceberg/pull/16025">Merged spec change</a> · <a href="https://lists.apache.org/thread/sbwmpx1tddw2bofh19f6dxx3pjgz0txo">V4 metadata community sync</a></p>
+<p>Upstream introduced explicit cleanup guards in core and Spark. This branch adds a retained-path comparison before physical deletion. The open MergingSnapshotProducer refactor touches the same writer boundary. The change-mode reader and changelog proposals overlap with the interpretation of deleted and replaced entry positions. The root-size and encryption proposals may change how an engine opens a root. <a href="https://github.com/apache/iceberg/pull/19006">Core expiration guard</a> · <a href="https://github.com/apache/iceberg/pull/18999">Spark expiration guard</a> · <a href="https://github.com/apache/iceberg/pull/19129">Writer refactor</a> · <a href="https://github.com/apache/iceberg/pull/18816">Changes-mode reader</a> · <a href="https://github.com/apache/iceberg/pull/18852">Changelog planning</a> · <a href="https://github.com/apache/iceberg/pull/18924">Root size</a> · <a href="https://github.com/apache/iceberg/pull/18503">Root encryption</a></p>
 <h2 id="history">How the SDK reached this point</h2>
 <div class="scroll"><table>
 <thead><tr><th scope="col">Layer</th><th scope="col">Merged changes to read in order</th></tr></thead>
@@ -138,6 +142,6 @@
 <tr><td><a href="https://github.com/apache/iceberg/commit/b38573dcfb4a5467a70c28573a2d39874718a2a1">b38573dcf</a></td><td>Core: Add basic classes for writing table format-version 4 (#13123)</td></tr>
 </tbody></table></div></details>
 </main>
-<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · November 30, 2026</footer>
+<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · December 1, 2026</footer>
 </body>
 </html>
