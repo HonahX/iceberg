@@ -392,7 +392,9 @@ public class TableMetadataParser {
       // parse the schema array
       ImmutableList.Builder<Schema> builder = ImmutableList.builder();
       for (JsonNode schemaNode : schemaArray) {
-        Schema current = SchemaParser.fromJson(schemaNode);
+        Schema current =
+            SchemaParser.fromJson(
+                schemaNode, formatVersion < TableMetadata.MIN_FORMAT_VERSION_CONSTRAINTS);
         if (current.schemaId() == currentSchemaId) {
           schema = current;
         }

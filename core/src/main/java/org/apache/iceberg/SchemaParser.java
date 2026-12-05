@@ -281,13 +281,18 @@ public class SchemaParser {
   }
 
   public static Schema fromJson(JsonNode json) {
+    return fromJson(json, true);
+  }
+
+  static Schema fromJson(JsonNode json, boolean readIdentifierFields) {
     Type type = typeFromJson(json);
     Preconditions.checkArgument(
         type.isNestedType() && type.asNestedType().isStructType(),
         "Cannot create schema, not a struct type: %s",
         type);
     Integer schemaId = JsonUtil.getIntOrNull(SCHEMA_ID, json);
-    Set<Integer> identifierFieldIds = JsonUtil.getIntegerSetOrNull(IDENTIFIER_FIELD_IDS, json);
+    Set<Integer> identifierFieldIds =
+        readIdentifierFields ? JsonUtil.getIntegerSetOrNull(IDENTIFIER_FIELD_IDS, json) : null;
 
     if (schemaId == null) {
       return new Schema(type.asNestedType().asStructType().fields(), identifierFieldIds);
