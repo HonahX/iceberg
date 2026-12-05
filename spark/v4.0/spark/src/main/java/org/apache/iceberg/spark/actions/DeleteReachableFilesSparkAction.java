@@ -118,8 +118,7 @@ public class DeleteReachableFilesSparkAction
 
   private Dataset<FileInfo> reachableFileDS(TableMetadata metadata) {
     Table staticTable = newStaticTable(metadata, io);
-    return contentFileDS(staticTable)
-        .union(manifestDS(staticTable))
+    return reachableManifestAndContentDS(staticTable)
         .union(manifestListDS(staticTable))
         .union(allReachableOtherMetadataFileDS(staticTable))
         .distinct();
