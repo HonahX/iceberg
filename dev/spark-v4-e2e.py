@@ -415,6 +415,326 @@ def purge_table(spark):
     )
 
 
+def native_metadata_tables(spark):
+    table = "local.db.inspected"
+    spark.sql(
+        f"CREATE TABLE {table} (id INT, p INT) USING iceberg PARTITIONED BY (p) "
+        "TBLPROPERTIES ('format-version'='4', 'write.delete.mode'='merge-on-read')"
+    )
+    spark.sql(
+        f"INSERT INTO {table} SELECT /*+ COALESCE(1) */ * FROM "
+        "VALUES (10,1), (11,1), (20,2), (21,2) v(id,p)"
+    )
+    before, _, _ = current_root(table)
+    paths = {
+        row.p: row.path
+        for row in spark.sql(f"SELECT DISTINCT p, _file AS path FROM {table}").collect()
+    }
+    bounds = spark.sql(
+        f"SELECT readable_metrics.id.value_count, readable_metrics.id.lower_bound, "
+        f"readable_metrics.id.upper_bound FROM {table}.data_files ORDER BY partition.p"
+    ).collect()
+    assert [tuple(row) for row in bounds] == [(2, 10, 11), (2, 20, 21)], bounds
+    expected_position = spark.sql(f"SELECT _pos FROM {table} WHERE id=11").first()[0]
+    spark.sql(f"DELETE FROM {table} WHERE id=11")
+    after, base, root = current_root(table)
+    check_colocated_dv(spark, base, root)
+    result = spark.sql(
+        f"SELECT file_path, pos, delete_file_path, content_offset, content_size_in_bytes "
+        f"FROM {table}.position_deletes WHERE partition.p=1"
+    ).collect()
+    assert len(result) == 1, result
+    (deleted,) = result
+    assert deleted.file_path == paths[1] and deleted.pos == expected_position, deleted
+    deletes = spark.sql(
+        f"SELECT file_path, referenced_data_file, content_offset, content_size_in_bytes, record_count "
+        f"FROM {table}.delete_files"
+    ).collect()
+    assert [tuple(row) for row in deletes] == [
+        (
+            deleted.delete_file_path,
+            deleted.file_path,
+            deleted.content_offset,
+            deleted.content_size_in_bytes,
+            1,
+        )
+    ], deletes
+    assert (
+        spark.sql(
+            f"SELECT * FROM {table}.position_deletes VERSION AS OF {before}"
+        ).count()
+        == 0
+    )
+    partitions = spark.sql(
+        f"SELECT partition.p, record_count, file_count, position_delete_record_count, last_updated_snapshot_id "
+        f"FROM {table}.partitions ORDER BY partition.p"
+    ).collect()
+    assert [tuple(row) for row in partitions] == [
+        (1, 2, 1, 1, after),
+        (2, 2, 1, 0, before),
+    ], partitions
+    assert {
+        row.file_path for row in spark.table(f"{table}.data_files").collect()
+    } == set(paths.values())
+    assert {row.content for row in spark.table(f"{table}.files").collect()} == {0, 1}
+    entries = spark.sql(
+        f"SELECT status, snapshot_id, modified_snapshot_id FROM {table}.entries "
+        f"WHERE data_file.file_path='{paths[1]}'"
+    ).collect()
+    assert {row.status for row in entries} == {3, 4}, entries
+    assert any(row.status == 4 and row.modified_snapshot_id == after for row in entries)
+    result = spark.sql(
+        "CALL local.system.rewrite_position_delete_files(table => 'local.db.inspected')"
+    ).first()
+    assert (
+        result.rewritten_delete_files_count == result.added_delete_files_count == 0
+    ), result
+    assert current_root(table)[0] == after
+
+    assert spark.sql(f"SELECT * FROM {table}.all_entries WHERE status=1").count() >= 2
+    for name in ("all_data_files", "all_delete_files", "all_files"):
+        assert spark.table(f"{table}.{name}").count() > 0, name
+    check_rows(spark.newSession(), table, [(10, 1), (20, 2), (21, 2)])
+    print(
+        "PASS metadata tables expose live and historical files, entries, partition changes and Puffin rows"
+    )
+
+
+def mixed_manifest_history(spark):
+    table = "local.db.mixed_inventory"
+    spark.sql(
+        f"CREATE TABLE {table} (id INT) USING iceberg TBLPROPERTIES "
+        "('format-version'='3', 'write.delete.mode'='merge-on-read')"
+    )
+    spark.sql(
+        f"INSERT INTO {table} SELECT /*+ COALESCE(1) */ * FROM VALUES (1), (2) v(id)"
+    )
+    spark.sql(f"DELETE FROM {table} WHERE id=1")
+    old = spark.sql(
+        f"SELECT snapshot_id FROM {table}.history ORDER BY made_current_at DESC LIMIT 1"
+    ).first()[0]
+    old_delete = spark.sql(
+        f"SELECT file_path, pos, delete_file_path FROM {table}.position_deletes"
+    ).collect()
+    assert len(old_delete) == 1, old_delete
+    spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('format-version'='4')")
+    spark.sql(f"INSERT INTO {table} VALUES (3)")
+    native, base, root = current_root(table)
+    historical = spark.sql(
+        f"SELECT path, is_root FROM {table}.all_manifests WHERE reference_snapshot_id={old}L"
+    ).collect()
+    current = spark.sql(
+        f"SELECT path, is_root, partition_spec_id FROM {table}.all_manifests "
+        f"WHERE reference_snapshot_id={native}L"
+    ).collect()
+    assert historical and all(row.is_root is False for row in historical), historical
+    assert {row.path for row in historical} <= {
+        row.path for row in current if not row.is_root
+    }
+    assert [
+        (local_path(row.path, base), row.partition_spec_id)
+        for row in current
+        if row.is_root
+    ] == [(root, None)]
+    assert (
+        spark.sql(
+            f"SELECT file_path, pos, delete_file_path FROM {table}.position_deletes"
+        ).collect()
+        == old_delete
+    )
+    check_rows(spark.newSession(), table, [(2,), (3,)])
+    check_rows(spark, f"{table} VERSION AS OF {old}", [(2,)])
+
+
+def native_expiration(spark):
+    table = "local.db.retained_orders"
+    spark.sql(
+        f"CREATE TABLE {table} (id INT) USING iceberg TBLPROPERTIES ('format-version'='4')"
+    )
+    spark.sql(f"INSERT INTO {table} VALUES (1)")
+    retained, base, first_root = current_root(table)
+    spark.sql(f"ALTER TABLE {table} CREATE TAG audit AS OF VERSION {retained}")
+    spark.sql(f"INSERT OVERWRITE {table} VALUES (2)")
+    old, _, old_root = current_root(table)
+    old_data = local_path(spark.sql(f"SELECT _file FROM {table}").first()[0], base)
+    spark.sql(f"INSERT OVERWRITE {table} VALUES (3)")
+    _, _, current = current_root(table)
+    result = spark.sql(
+        f"CALL local.system.expire_snapshots(table => 'db.retained_orders', snapshot_ids => array({old}L), "
+        "stream_results => true)"
+    ).first()
+    assert (
+        result.deleted_data_files_count == 1
+        and result.deleted_manifest_files_count == 1
+    ), result
+    assert result.deleted_manifest_lists_count == 0, result
+    assert (
+        first_root.is_file()
+        and current.is_file()
+        and not old_root.exists()
+        and not old_data.exists()
+    )
+    assert old not in [
+        row.snapshot_id for row in spark.table(f"{table}.snapshots").collect()
+    ]
+    check_rows(spark.newSession(), f"{table} VERSION AS OF 'audit'", [(1,)])
+    check_rows(spark.newSession(), table, [(3,)])
+    stray = base / "data" / "unreferenced.parquet"
+    stray.touch()
+    for path in base.rglob("*"):
+        if path.is_file():
+            os.utime(path, (1, 1))
+    found = spark.sql(
+        "CALL local.system.remove_orphan_files(table => 'db.retained_orders', dry_run => true)"
+    ).collect()
+    assert {local_path(row.orphan_file_location, base) for row in found} == {stray}, (
+        found
+    )
+    print(
+        "PASS expiration deletes unreachable physical data and root and preserves the tagged snapshot"
+    )
+
+
+def shared_vectors(spark):
+    table = "local.db.shared_vectors"
+    spark.sql(
+        f"CREATE TABLE {table} (id INT) USING iceberg TBLPROPERTIES ("
+        "'format-version'='4', 'write.delete.mode'='merge-on-read')"
+    )
+    for first in (1, 4):
+        spark.sql(
+            f"INSERT INTO {table} SELECT /*+ COALESCE(1) */ * FROM "
+            f"VALUES ({first}), ({first + 1}), ({first + 2}) v(id)"
+        )
+    previous = spark.conf.get("spark.sql.shuffle.partitions")
+    try:
+        spark.conf.set("spark.sql.shuffle.partitions", "1")
+        spark.sql(f"DELETE FROM {table} WHERE id IN (2, 5)")
+    finally:
+        spark.conf.set("spark.sql.shuffle.partitions", previous)
+    shared, base, _ = current_root(table)
+    rows = spark.sql(
+        f"SELECT delete_file_path, file_path, content_offset, content_size_in_bytes "
+        f"FROM {table}.position_deletes ORDER BY content_offset"
+    ).collect()
+    assert len(rows) == 2, rows
+    left, right = rows
+    assert (
+        left.delete_file_path == right.delete_file_path
+        and left.file_path != right.file_path
+    ), rows
+    assert left.content_offset + left.content_size_in_bytes <= right.content_offset, (
+        rows
+    )
+    puffin = local_path(left.delete_file_path, base)
+    assert puffin.stat().st_size >= right.content_offset + right.content_size_in_bytes
+    spark.sql(f"DELETE FROM {table} WHERE id=1")
+    remaining = spark.sql(
+        f"SELECT file_path, content_offset FROM {table}.delete_files WHERE file_path='{left.delete_file_path}'"
+    ).collect()
+    assert len(remaining) == 1 and remaining[0].content_offset in {
+        left.content_offset,
+        right.content_offset,
+    }, remaining
+    spark.sql(
+        f"CALL local.system.expire_snapshots(table=>'local.db.shared_vectors', "
+        f"snapshot_ids=>array({shared}L))"
+    ).collect()
+    assert puffin.is_file()
+    check_rows(spark.newSession(), table, [(3,), (4,), (6,)])
+    print(
+        "PASS shared Puffin ranges survive replacement of one vector and expiration of its snapshot"
+    )
+
+
+def adaptive_appends(spark):
+    table = "local.db.adaptive"
+    spark.sql(
+        f"CREATE TABLE {table} (id INT) USING iceberg TBLPROPERTIES ("
+        "'format-version'='4', 'commit.manifest.target-size-bytes'='1', "
+        "'commit.manifest.min-count-to-merge'='100', 'write.delete.mode'='merge-on-read')"
+    )
+
+    def root_entries():
+        _, _, root = current_root(table)
+        return (
+            spark.read.schema(
+                "location STRING, content_type INT, tracking STRUCT<status:INT>, manifest_info STRUCT<dv:BINARY>"
+            )
+            .parquet(root.as_uri())
+            .collect()
+        )
+
+    def leaves():
+        return {
+            row.location: row
+            for row in root_entries()
+            if row.content_type == 3 and row.tracking.status in (0, 1, 4)
+        }
+
+    for first in (1, 3, 5):
+        spark.sql(
+            f"INSERT INTO {table} SELECT /*+ COALESCE(1) */ * FROM VALUES ({first}), ({first + 1}) v(id)"
+        )
+    original, _, _ = current_root(table)
+    initial_leaves = leaves()
+    assert len(initial_leaves) >= 2, initial_leaves
+    original_ids = {
+        row.id: row._row_id
+        for row in spark.sql(f"SELECT id, _row_id FROM {table}").collect()
+    }
+    spark.sql(f"DELETE FROM {table} WHERE id=2")
+    masked = {path for path, row in leaves().items() if row.manifest_info.dv}
+    assert masked, leaves()
+
+    inbox = Path.cwd() / "adaptive-input"
+    inbox.mkdir()
+    (inbox / "new.json").write_text('{"id":7}\n')
+    query = (
+        spark.readStream.schema("id INT")
+        .json(inbox.as_uri())
+        .writeStream.option("use-merge-append-for-streaming", "false")
+        .option("checkpointLocation", (Path.cwd() / "adaptive-checkpoint").as_uri())
+        .trigger(availableNow=True)
+        .toTable(table)
+    )
+    try:
+        assert query.awaitTermination(120), query.status
+    finally:
+        query.stop()
+    carried = leaves()
+    assert masked <= set(carried), (masked, carried)
+    assert all(carried[path].manifest_info.dv for path in masked)
+    public_leaves = {
+        Path(urlparse(row.path).path).name
+        for row in spark.table(f"{table}.manifests").collect()
+    }
+    assert {Path(path).name for path in carried} <= public_leaves, (
+        carried,
+        public_leaves,
+    )
+
+    spark.sql(
+        f"ALTER TABLE {table} SET TBLPROPERTIES ("
+        "'commit.manifest.target-size-bytes'='8388608', 'commit.manifest.min-count-to-merge'='2')"
+    )
+    spark.sql(f"INSERT INTO {table} VALUES (8)")
+    final_leaves = leaves()
+    assert len(set(carried) - set(final_leaves)) >= 2, (carried, final_leaves)
+    assert spark.table(f"{table}.all_manifests").count() >= len(carried)
+    check_rows(spark.newSession(), table, [(i,) for i in (1, 3, 4, 5, 6, 7, 8)])
+    check_rows(spark, f"{table} VERSION AS OF {original}", [(i,) for i in range(1, 7)])
+    final_ids = {
+        row.id: row._row_id
+        for row in spark.sql(f"SELECT id, _row_id FROM {table}").collect()
+    }
+    assert all(final_ids[i] == original_ids[i] for i in (1, 3, 4, 5, 6))
+    assert len(set(final_ids.values())) == len(final_ids)
+    print(
+        "PASS native leaf spill, masked-leaf fast streaming append, merge compaction, history and row IDs"
+    )
+
+
 def jdbc_driver():
     versions = Path(__file__).resolve().parents[1] / "gradle/libs.versions.toml"
     with versions.open("rb") as stream:
@@ -484,6 +804,15 @@ def run(jar, jdbc_jar, work, cases):
                 streaming(spark)
             elif case == "maintenance":
                 branch_and_rewrite(spark)
+            elif case == "metadata-tables":
+                native_metadata_tables(spark)
+                mixed_manifest_history(spark)
+            elif case == "expiration":
+                native_expiration(spark)
+            elif case == "shared-vectors":
+                shared_vectors(spark)
+            elif case == "adaptive-appends":
+                adaptive_appends(spark)
             elif case == "purge":
                 purge_table(spark)
             elif case == "upgrade":
@@ -510,6 +839,10 @@ if __name__ == "__main__":
         "import",
         "maintenance",
         "purge",
+        "metadata-tables",
+        "expiration",
+        "adaptive-appends",
+        "shared-vectors",
     ]
     parser.add_argument(
         "--case", choices=choices, action="append", help="Run a subset of scenarios"
