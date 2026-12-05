@@ -80,3 +80,32 @@ details p, details pre { margin-left: 1.3rem; }
   header { background: white; color: black; }
   main { padding: 0; } details { break-inside: avoid; }
 }
+
+.graph-controls:not([hidden]) { display: flex; align-items: end; flex-wrap: wrap; gap: .8rem 1.4rem; }
+.graph-controls label { font-size: .94rem; }
+.graph-controls select { display: block; max-width: 100%; font: inherit; padding: .35rem; color: var(--ink); }
+.graph-controls input { accent-color: var(--teal); }
+#topology .diagram { overflow: auto; }
+#topology svg { width: auto; max-width: 100%; min-width: 0; max-height: none; height: auto; margin: auto; }
+.graph-edge { fill: none; stroke: #54746d; stroke-width: 1.6; }
+.conditional-edge { stroke-dasharray: 5 4; }
+.graph-node rect { fill: #fff; stroke: #83a299; }
+.node-upstream rect { fill: #e3ece7; }
+.node-operation rect { fill: #f5e5c6; stroke: #b18d54; }
+.node-verification rect { fill: #e8edf5; }
+.graph-node { text-decoration: none; }
+.graph-node:hover rect, .graph-node:focus rect { stroke: var(--teal); stroke-width: 3; }
+.node-label { font: 600 14px Arial, sans-serif; fill: var(--ink); }
+.node-revision { font: 11px Menlo, monospace; fill: #365a56; }
+.operation-map th[scope=row], .capability-map th[scope=row] { width: 18%; background: transparent; }
+.operation-map td p { margin: .25rem 0 0; }
+.operation-map td:last-child code { display: inline-block; }
+.operation-map tr:target, .capability-map tr:target { background: #f8edd7; }
+.operation-map { table-layout: fixed; }
+.operation-map th:nth-child(2) { width: 32%; }
+.operation-map th:nth-child(3) { width: 31%; }
+.operation-map th:first-child { width: 18%; }
+@media (max-width: 42rem) {
+  .scroll > .operation-map { min-width: 46rem; }
+  #overview-diagram svg { min-width: 50rem; }
+}

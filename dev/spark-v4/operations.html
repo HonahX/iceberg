@@ -28,6 +28,7 @@
 <header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
 <a href="operations.html" aria-current="page">SQL & procedures</a>
 <a href="native-metadata.html">Manifests &amp; retention</a>
+<a href="commit-map.html">Commit map</a>
 <a href="community.html">Specification & community</a>
 <a href="review.html">Build & review</a>
 </nav></div></header>
@@ -63,7 +64,7 @@
 <tr><td>UPDATE</td><td>Rows matching the predicate receive the assigned values. Partition moves may write a different data file.</td><td>Copy-on-write replaces affected files. Merge-on-read writes replacement rows and records old positions in DVs. Both commit the replacement atomically.</td></tr>
 <tr><td>MERGE INTO</td><td>Join the source to the target. At most one source row may update a target row. Clause support follows the Spark version.</td><td>Matched UPDATE/DELETE, unmatched INSERT, and supported NOT MATCHED BY SOURCE actions become one rewrite or row delta. Equality delete files cannot be produced in V4.</td></tr>
 <tr><td>DataFrameWriterV2 / mergeInto</td><td>Use writeTo(table).append(), overwrite(condition), overwritePartitions() or the corresponding create/replace APIs.</td><td>These entry points reach the same Iceberg operations as SQL. The physical metadata contract is shared across Spark frontends.</td></tr>
-<tr><td>Branch writes / write-audit-publish</td><td>Choose a writable branch or staged WAP target. The branch must exist.</td><td>Resolve the branch parent, validate conflicts there, commit the new root, then update that ref. Publishing may need replay when fast-forward is impossible.</td></tr>
+<tr><td>Branch writes / write-audit-publish</td><td>Choose a writable branch or staged WAP target. The branch must exist.</td><td>Resolve the branch parent, validate conflicts there, commit the new root, then update that ref. Publishing a staged native append reaches legacy change enumeration. Use the separately documented fast_forward procedure for a branch ref update.</td></tr>
 <tr><td>Streaming append sink / microbatch source</td><td>Use a checkpoint for replay. A streaming source needs a deterministic position and a retained snapshot.</td><td>Appends can be processed in bounded batches. Resuming partway through a large native root may reread its prefix to find the saved offset. An append-only stream cannot interpret updates or deletes as row-level change events. See the build page for the verified cases.</td></tr>
 </tbody></table></div>
 <p><a href="../../docs/docs/spark-writes.md">Spark write syntax</a> · <a href="../../docs/docs/spark-queries.md">Queries and time travel</a> · <a href="../../docs/docs/spark-structured-streaming.md">Structured Streaming</a></p>
@@ -98,9 +99,9 @@ CALL local.system.ancestors_of('db.orders');</code></pre>
 <p>Walk parent IDs from the named table or selected snapshot. Root layout has no effect on this traversal.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code></p>
 <p><strong>Verified in SQL.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/AncestorsOfProcedure.java">Procedure source</a></p></details><details id="cherrypick_snapshot"><summary><code>cherrypick_snapshot</code></summary>
-<p>Fast-forward when possible. Diverged appends or dynamic overwrites require replay of the source snapshot’s added and removed files.</p>
+<p>Cherry-pick prepares an append by enumerating its added files before checking for a fast-forward. That enumeration still uses legacy manifests and fails for a native-root append.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>snapshot_id</code> (required)</p>
-<p><strong>Fast-forward path inspected. Root change replay needs separate coverage.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/CherrypickSnapshotProcedure.java">Procedure source</a></p></details><details id="publish_changes"><summary><code>publish_changes</code></summary>
+<p><strong>Native append cherry-pick is unsupported, including when the parent is current.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/CherrypickSnapshotProcedure.java">Procedure source</a></p></details><details id="publish_changes"><summary><code>publish_changes</code></summary>
 <p>Find a staged snapshot by its unique WAP ID. Publishing delegates to cherry-pick and inherits its replay requirements.</p>
 <p><strong>Arguments</strong> · <code>table</code> (required), <code>wap_id</code> (required)</p>
 <p><strong>Conditional on cherry-pick.</strong> <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/procedures/PublishChangesProcedure.java">Procedure source</a></p></details><details id="expire_snapshots"><summary><code>expire_snapshots</code></summary>

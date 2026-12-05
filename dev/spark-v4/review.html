@@ -28,13 +28,14 @@
 <header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
 <a href="operations.html">SQL & procedures</a>
 <a href="native-metadata.html">Manifests &amp; retention</a>
+<a href="commit-map.html">Commit map</a>
 <a href="community.html">Specification & community</a>
 <a href="review.html" aria-current="page">Build & review</a>
 </nav></div></header>
 <main>
 <h1>Build, verify and review the local branch</h1>
 <p class="lead">Build the Spark 4.1 runtime from this checkout, then run SQL through a fresh SQLite-backed Iceberg catalog. The harness verifies the loaded JAR, queries physical table state independently and can retain the warehouse for inspection.</p>
-<div class="toc"><a href="#run">Build and run</a> <a href="#proof">What the tests prove</a> <a href="#results">Verified results</a> <a href="#series">PR descriptions</a></div>
+<div class="toc"><a href="#run">Build and run</a> <a href="#proof">What the tests prove</a> <a href="#results">Verified results</a> <a href="#commit-map">Commits by operation</a> <a href="#series">PR descriptions</a></div>
 <h2 id="run">Build the runtime and run Spark</h2>
 <p>Start at the repository root with JDK 21, uv, Python 3.11 or later and the Gradle wrapper. Use a local filesystem with space for Gradle, Spark and a small warehouse. Dependency resolution needs network access on a cold cache. The runtime and catalog run on the local machine. Use <code>/usr/libexec/java_home -v 21</code> to find the JDK on macOS.</p>
 <pre><code>./gradlew -DsparkVersions=4.1 -DflinkVersions= -DkafkaVersions= \
@@ -106,10 +107,12 @@ unzip -p spark/v4.1/spark-runtime/build/libs/iceberg-spark-runtime-4.1_2.13-*.ja
 <tr><td>f54bcbdca</td><td>Spark: Exercise v4 SQL with the locally built runtime</td><td>9</td><td>0</td></tr>
 </tbody></table></div></details>
 <p>Local evidence lives in <code>build/v4-verification/</code>. The <code>commit-tests.tsv</code> file indexes the Gradle and Spark receipts, and <code>spark-4.1.4/</code> retains the SQLite database, checkpoint and warehouse. Run <code>python3 -B -m unittest discover -s dev/spark-v4/tests -v</code> to check the guide itself.</p>
+<h2 id="commit-map">Which commits implement an operation?</h2>
+<p>Start with a Spark statement and follow its dependencies back to upstream main and the local patches. The interactive map covers <a href="commit-map.html#op-basic">a first write and read</a>, <a href="commit-map.html#op-rtas">staged replacement</a>, <a href="commit-map.html#op-mor">row-level changes</a>, and <a href="commit-map.html#op-expire">snapshot maintenance</a>. Select any local SHA in the commit index to open its draft below. <a href="commit-map.html">Explore the operation graph</a></p>
 <h2 id="series">Local commits and draft PR descriptions</h2>
 <p data-stack-base="e6aff98b2e32e4ebce7da3d0381f7551fb9d9655">The first patch in this stack applies to <code>e6aff98b2e32e4ebce7da3d0381f7551fb9d9655</code>.</p>
-<p>The entries are in dependency order. Inspect a patch with <code>git show &lt;commit&gt;</code>. Each draft includes the change, a related public issue or specification review, a targeted test plan and the project disclosure. Coordinate with the authors of the linked open proposals before proposing overlapping patches.</p>
-<details><summary>Core: Read pre-v4 data manifests from a v4 root <small>· 5cb73d031</small></summary><pre>Integrate apache/iceberg#19041 (056b9c6) locally to retain rows and row IDs from earlier snapshots during a format upgrade. Adapt the manifest reader test to the current JUnit parameterization.
+<p>The drafts follow branch order. Inspect a patch with <code>git show &lt;commit&gt;</code>. Each draft includes the change, a related public issue or specification review, a targeted test plan and the project disclosure. Coordinate with the authors of the linked open proposals before proposing overlapping patches.</p>
+<details><summary>Core: Read pre-v4 data manifests from a v4 root <small>· 5cb73d031</small></summary><pre id="patch-5cb73d031">Integrate apache/iceberg#19041 (056b9c6) locally to retain rows and row IDs from earlier snapshots during a format upgrade. Adapt the manifest reader test to the current JUnit parameterization.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -121,7 +124,7 @@ Test plan: Plan files from V1, V2 and V3 leaves. Check live rows and row IDs aga
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: The upstream planner and its original tests are Anoop Johnson’s. Codex integrated the changes and adapted them to this checkout. The requested behavior is “Read pre-v4 data manifests from a v4 root”.</pre></details>
-<details><summary>API, Core: Preserve table constraints and snapshot statuses <small>· 263730949</small></summary><pre>Integrate apache/iceberg#18633 (1f4a2dc) locally and retain constraint statuses when reading and rewriting snapshots with Parquet roots.
+<details><summary>API, Core: Preserve table constraints and snapshot statuses <small>· 263730949</small></summary><pre id="patch-263730949">Integrate apache/iceberg#18633 (1f4a2dc) locally and retain constraint statuses when reading and rewriting snapshots with Parquet roots.
 
 Related specification review: https://github.com/apache/iceberg/pull/17822
 
@@ -133,7 +136,7 @@ Test plan: Round-trip each constraint kind, optional status groups, and snapshot
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: The upstream model and parser are Huaxin Gao’s. Codex integrated them with root-backed snapshots and existing tests. The requested behavior is “Preserve table constraints and snapshot statuses”.</pre></details>
-<details><summary>Core: Apply carried-forward delete manifests to v4 scans <small>· f7528380f</small></summary><pre>Plan historical delete files by sequence number when a root references pre-v4 manifests. Keep equality deletes applicable alongside colocated vectors.
+<details><summary>Core: Apply carried-forward delete manifests to v4 scans <small>· f7528380f</small></summary><pre id="patch-f7528380f">Plan historical delete files by sequence number when a root references pre-v4 manifests. Keep equality deletes applicable alongside colocated vectors.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -145,7 +148,7 @@ Test plan: Read upgraded data with matching equality and position deletes. Exerc
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Apply carried-forward delete manifests to v4 scans”.</pre></details>
-<details><summary>Core: Retain empty files when carrying v4 metadata forward <small>· f5808a081</small></summary><pre>Exclude zero-row files from data scans while retaining their entries when a writer creates the next root.
+<details><summary>Core: Retain empty files when carrying v4 metadata forward <small>· f5808a081</small></summary><pre id="patch-f5808a081">Exclude zero-row files from data scans while retaining their entries when a writer creates the next root.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -157,7 +160,7 @@ Test plan: Keep empty data files out of scans and verify an append still carries
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Retain empty files when carrying v4 metadata forward”.</pre></details>
-<details><summary>Core: Expose the root manifest in the snapshots table <small>· a3a074775</small></summary><pre>Keep the existing manifest_list column for earlier snapshots and expose the native root path through a separate optional column.
+<details><summary>Core: Expose the root manifest in the snapshots table <small>· a3a074775</small></summary><pre id="patch-a3a074775">Keep the existing manifest_list column for earlier snapshots and expose the native root path through a separate optional column.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -169,7 +172,7 @@ Test plan: Query snapshots on both sides of an upgrade. Match manifest_list and 
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Expose the root manifest in the snapshots table”.</pre></details>
-<details><summary>Core: Carry identifier keys into v4 and validate constrained writes <small>· f7995b6bc</small></summary><pre>Convert eligible v3 identifiers to unenforced primary keys. Check constraints on the refreshed parent and record only the snapshot statuses that this writer can establish.
+<details><summary>Core: Carry identifier keys into v4 and validate constrained writes <small>· f7995b6bc</small></summary><pre id="patch-f7995b6bc">Convert eligible v3 identifiers to unenforced primary keys. Check constraints on the refreshed parent and record only the snapshot statuses that this writer can establish.
 
 Related specification review: https://github.com/apache/iceberg/pull/17822
 
@@ -181,7 +184,7 @@ Test plan: Upgrade a keyed V3 schema, append to an unenforced key and retry an a
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Carry identifier keys into v4 and validate constrained writes”.</pre></details>
-<details><summary>Core: Preserve stats-only definitions across metadata commits <small>· a10e20e71</small></summary><pre>Retain opaque definitions on read, including types introduced by other engines. Reject root rewrites until the writer can preserve their typed statistics.
+<details><summary>Core: Preserve stats-only definitions across metadata commits <small>· a10e20e71</small></summary><pre id="patch-a10e20e71">Retain opaque definitions on read, including types introduced by other engines. Reject root rewrites until the writer can preserve their typed statistics.
 
 Related issue: https://github.com/apache/iceberg/issues/13153
 
@@ -193,7 +196,7 @@ Test plan: Round-trip opaque stats definitions through metadata updates. Attempt
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Preserve stats-only definitions across metadata commits”.</pre></details>
-<details><summary>Core: Commit file replacements and deletion vectors in v4 roots <small>· 40a6ce0d5</small></summary><pre>Apply row and partition deletes to direct entries and inherited leaves. Preserve file tracking and accumulate manifest masks, and bind each new vector to its live data file before the catalog commit. Record the closed root’s byte length for the ratified V4 snapshot format, following Gábor Kaszab’s proposal in Apache Iceberg PR 18924.
+<details><summary>Core: Commit file replacements and deletion vectors in v4 roots <small>· 40a6ce0d5</small></summary><pre id="patch-40a6ce0d5">Apply row and partition deletes to direct entries and inherited leaves. Preserve file tracking and accumulate manifest masks, and bind each new vector to its live data file before the catalog commit. Record the closed root’s byte length for the ratified V4 snapshot format, following Gábor Kaszab’s proposal in Apache Iceberg PR 18924.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -205,7 +208,7 @@ Test plan: Exercise overwrite, partition replacement, metadata deletes, rewrite,
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Commit file replacements and deletion vectors in v4 roots”.</pre></details>
-<details><summary>Core: Record the partition spec and format of native v4 leaves <small>· 26d56c5a4</small></summary><pre>Record the native leaf’s format version and partition spec so a reader can interpret files under the spec that wrote them.
+<details><summary>Core: Record the partition spec and format of native v4 leaves <small>· 26d56c5a4</small></summary><pre id="patch-26d56c5a4">Record the native leaf’s format version and partition spec so a reader can interpret files under the spec that wrote them.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -217,7 +220,7 @@ Test plan: Write a native leaf with a non-default spec. Reopen it through the ro
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Record the partition spec and format of native v4 leaves”.</pre></details>
-<details><summary>Core: Commit fast appends through the v4 root writer <small>· c7ddb378c</small></summary><pre>Retain assigned row IDs and canonical leaf locations when applying or retrying direct and manifest appends.
+<details><summary>Core: Commit fast appends through the v4 root writer <small>· c7ddb378c</small></summary><pre id="patch-c7ddb378c">Retain assigned row IDs and canonical leaf locations when applying or retrying direct and manifest appends.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -229,7 +232,7 @@ Test plan: Commit direct files and appended manifests, including retries. Check 
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Commit fast appends through the v4 root writer”.</pre></details>
-<details><summary>Core, Spark: Import files into v4 tables through the append API <small>· 28cecc765</small></summary><pre>Check duplicates against the live root and its leaves, including zero-row files. Stage descriptors from partitioned imports through the native writer.
+<details><summary>Core, Spark: Import files into v4 tables through the append API <small>· 28cecc765</small></summary><pre id="patch-28cecc765">Check duplicates against the live root and its leaves, including zero-row files. Stage descriptors from partitioned imports through the native writer.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -241,7 +244,7 @@ Test plan: Import partitioned Parquet into V4 and repeat with the duplicate chec
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Import files into v4 tables through the append API”.</pre></details>
-<details><summary>Flink: Stage v4 checkpoint descriptors in a readable transport manifest <small>· bd186bb05</small></summary><pre>Retain the checkpoint data and DV metadata until the committer hands the files to the v4 table writer.
+<details><summary>Flink: Stage v4 checkpoint descriptors in a readable transport manifest <small>· bd186bb05</small></summary><pre id="patch-bd186bb05">Retain the checkpoint data and DV metadata until the committer hands the files to the v4 table writer.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -253,7 +256,7 @@ Test plan: Round-trip staged data and deletion-vector descriptors through checkp
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Stage v4 checkpoint descriptors in a readable transport manifest”.</pre></details>
-<details><summary>Core: Reject expression defaults before parsing struct literals <small>· 4807f1140</small></summary><pre>An unsupported apply expression must not turn into an empty struct default when a schema is read and written again.
+<details><summary>Core: Reject expression defaults before parsing struct literals <small>· 4807f1140</small></summary><pre id="patch-4807f1140">An unsupported apply expression must not turn into an empty struct default when a schema is read and written again.
 
 Related issue: https://github.com/apache/iceberg/issues/17616
 
@@ -265,7 +268,7 @@ Test plan: Parse an expression default on a struct. Require an explicit failure 
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Reject expression defaults before parsing struct literals”.</pre></details>
-<details><summary>Core: Resolve relative manifest paths during commit cleanup <small>· 392c46fe3</small></summary><pre>Use the table base when recovering the manifest set from a committed root so a retry retains the committed leaves.
+<details><summary>Core: Resolve relative manifest paths during commit cleanup <small>· 392c46fe3</small></summary><pre id="patch-392c46fe3">Use the table base when recovering the manifest set from a committed root so a retry retains the committed leaves.
 
 Related issue: https://github.com/apache/iceberg/issues/13141
 
@@ -277,7 +280,7 @@ Test plan: Commit and retry with relative manifest references. Check that commit
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Resolve relative manifest paths during commit cleanup”.</pre></details>
-<details><summary>Core: Detect column-file overlays when planning v4 leaves <small>· f69e749af</small></summary><pre>Require a planner that understands the overlay before exposing rows from an updated leaf.
+<details><summary>Core: Detect column-file overlays when planning v4 leaves <small>· f69e749af</small></summary><pre id="patch-f69e749af">Require a planner that understands the overlay before exposing rows from an updated leaf.
 
 Related issue: https://github.com/apache/iceberg/issues/15146
 
@@ -289,7 +292,7 @@ Test plan: Read a leaf with an overlay and verify planning stops before it can e
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Detect column-file overlays when planning v4 leaves”.</pre></details>
-<details><summary>Core: Validate concurrent file changes across v4 roots <small>· 46697d9d3</small></summary><pre>Inspect intervening snapshots on the target branch so disjoint data and deletion-vector changes can commit while stale overlapping operations fail validation.
+<details><summary>Core: Validate concurrent file changes across v4 roots <small>· 46697d9d3</small></summary><pre id="patch-46697d9d3">Inspect intervening snapshots on the target branch so disjoint data and deletion-vector changes can commit while stale overlapping operations fail validation.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -301,7 +304,7 @@ Test plan: Race stale writers against disjoint and overlapping appends, partitio
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Validate concurrent file changes across v4 roots”.</pre></details>
-<details><summary>Core: Preserve v4 table bases during relative path resolution <small>· 34a0f7f15</small></summary><pre>An object store can distinguish keys that differ by an extra slash. Retain the serialized v4 base so relative references resolve to the same object across a metadata round trip.
+<details><summary>Core: Preserve v4 table bases during relative path resolution <small>· 34a0f7f15</small></summary><pre id="patch-34a0f7f15">An object store can distinguish keys that differ by an extra slash. Retain the serialized v4 base so relative references resolve to the same object across a metadata round trip.
 
 Related issue: https://github.com/apache/iceberg/issues/13141
 
@@ -313,7 +316,7 @@ Test plan: Read and write a table base with a trailing slash. Resolve a relative
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Preserve v4 table bases during relative path resolution”.</pre></details>
-<details><summary>Core: Keep files with absent struct parents for v4 notNaN filters <small>· a427c3a8a</small></summary><pre>Integrate apache/iceberg#19161 (64bebb159) locally so a predicate on a nested child cannot exclude matching rows during V4 pruning.
+<details><summary>Core: Keep files with absent struct parents for v4 notNaN filters <small>· a427c3a8a</small></summary><pre id="patch-a427c3a8a">Integrate apache/iceberg#19161 (64bebb159) locally so a predicate on a nested child cannot exclude matching rows during V4 pruning.
 
 Related issue: https://github.com/apache/iceberg/issues/19160
 
@@ -325,7 +328,7 @@ Test plan: Evaluate notNaN and negated isNaN when a nested field is absent, and 
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: The upstream fix and original regression tests are mhatipog’s. Codex integrated the public patch into the local branch. The requested behavior is “Keep files with absent struct parents for v4 notNaN filters”.</pre></details>
-<details><summary>Core: Plan incremental reads from v4 root manifests <small>· fe4eb1533</small></summary><pre>Select files added by each append across mixed snapshot histories. Keep a stable file order, including empty files, so micro-batch checkpoints can resume within a root manifest.
+<details><summary>Core: Plan incremental reads from v4 root manifests <small>· fe4eb1533</small></summary><pre id="patch-fe4eb1533">Select files added by each append across mixed snapshot histories. Keep a stable file order, including empty files, so micro-batch checkpoints can resume within a root manifest.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -337,7 +340,7 @@ Test plan: Read a snapshot interval straddling an upgrade. Resume in the middle 
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Plan incremental reads from v4 root manifests”.</pre></details>
-<details><summary>Spark: Stream v4 snapshots through the core file planner <small>· a6a7478e6</small></summary><pre>Use table-aware planning for both synchronous and asynchronous micro-batches so a checkpoint can advance from legacy manifests into v4 snapshots.
+<details><summary>Spark: Stream v4 snapshots through the core file planner <small>· a6a7478e6</small></summary><pre id="patch-a6a7478e6">Use table-aware planning for both synchronous and asynchronous micro-batches so a checkpoint can advance from legacy manifests into v4 snapshots.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -349,7 +352,7 @@ Test plan: Run synchronous and asynchronous micro-batches. Restart from a checkp
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Stream v4 snapshots through the core file planner”.</pre></details>
-<details><summary>Core: Validate constraint references during schema evolution <small>· 6939c2541</small></summary><pre>Reject removal of a referenced field, nullability changes that invalidate a primary key, and incompatible promotions. Bind checks by field ID so renames and unrelated changes remain possible.
+<details><summary>Core: Validate constraint references during schema evolution <small>· 6939c2541</small></summary><pre id="patch-6939c2541">Reject removal of a referenced field, nullability changes that invalidate a primary key, and incompatible promotions. Bind checks by field ID so renames and unrelated changes remain possible.
 
 Related specification review: https://github.com/apache/iceberg/pull/17822
 
@@ -361,7 +364,7 @@ Test plan: Rename a referenced field, relax a primary-key ancestor, and remove f
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Validate constraint references during schema evolution”.</pre></details>
-<details><summary>Core: Read projected v4 geospatial bounds by coordinate ID <small>· cf2a4e872</small></summary><pre>Integrate apache/iceberg#19079 (b533b1bf) locally so a partial stats projection retains the correct coordinates when the reader opens a native manifest.
+<details><summary>Core: Read projected v4 geospatial bounds by coordinate ID <small>· cf2a4e872</small></summary><pre id="patch-cf2a4e872">Integrate apache/iceberg#19079 (b533b1bf) locally so a partial stats projection retains the correct coordinates when the reader opens a native manifest.
 
 Related issue: https://github.com/apache/iceberg/issues/13153
 
@@ -373,7 +376,7 @@ Test plan: Project individual x, y, z and m coordinates with Avro and Parquet. C
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: The upstream geospatial projection and tests are Steven Wu’s. Codex integrated the review into this checkout. The requested behavior is “Read projected v4 geospatial bounds by coordinate ID”.</pre></details>
-<details><summary>Core, Spark: Purge files referenced by v4 snapshots <small>· d5dcede21</small></summary><pre>Follow retained root manifests, their leaves and column files to remove table metadata and owned content across an upgrade. Preserve shared content when garbage collection is disabled. Use the same traversal for a client-side Spark purge.
+<details><summary>Core, Spark: Purge files referenced by v4 snapshots <small>· d5dcede21</small></summary><pre id="patch-d5dcede21">Follow retained root manifests, their leaves and column files to remove table metadata and owned content across an upgrade. Preserve shared content when garbage collection is disabled. Use the same traversal for a client-side Spark purge.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -385,7 +388,7 @@ Test plan: Purge a table with old and new roots, verify data, vectors and metada
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Purge files referenced by v4 snapshots”.</pre></details>
-<details><summary>Core: Upgrade inline v1 manifests and recover omitted counts <small>· f8c3b1c4c</small></summary><pre>Read the manifest header and entries when V1 metadata omits a spec ID or record counts. Retain working file handles after serializing the old snapshot and assign row IDs from the reconstructed counts on upgrade.
+<details><summary>Core: Upgrade inline v1 manifests and recover omitted counts <small>· f8c3b1c4c</small></summary><pre id="patch-f8c3b1c4c">Read the manifest header and entries when V1 metadata omits a spec ID or record counts. Retain working file handles after serializing the old snapshot and assign row IDs from the reconstructed counts on upgrade.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -397,7 +400,7 @@ Test plan: Upgrade a V1 snapshot with embedded manifest paths and reopen both th
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the local changes and verification for this commit. The requested behavior is “Upgrade inline v1 manifests and recover omitted counts”.</pre></details>
-<details><summary>Spark: Exercise v4 SQL with the locally built runtime <small>· 0024e452a</small></summary><pre>Run Spark 4.1 against a private SQLite JDBC catalog and check both the query results and committed files. Cover mixed snapshot histories, copy-on-write and merge-on-read changes, checkpoint recovery, imports, maintenance and purge.
+<details><summary>Spark: Exercise v4 SQL with the locally built runtime <small>· 0024e452a</small></summary><pre id="patch-0024e452a">Run Spark 4.1 against a private SQLite JDBC catalog and check both the query results and committed files. Cover mixed snapshot histories, copy-on-write and merge-on-read changes, checkpoint recovery, imports, maintenance and purge.
 
 Related issue: https://github.com/apache/iceberg/issues/16694
 
@@ -424,7 +427,7 @@ Test plan: Run python3 -B -m unittest discover -s dev/spark-v4/tests -v. Check n
 - Prompt Summary: Codex generated the guide, diagrams, review drafts and offline documentation tests for the local Spark V4 implementation.</pre></details>
 
 <!-- native-drafts-start -->
-<details><summary>Core: Spill v4 data files into native leaf manifests <small>· 384cb7738</small></summary><pre>A large append can put all of its data descriptors in the root. Roll further descriptors into native leaves as buffered metadata crosses the existing size target. Account for row IDs across root and leaf boundaries and clean up files owned by abandoned attempts.
+<details><summary>Core: Spill v4 data files into native leaf manifests <small>· 384cb7738</small></summary><pre id="patch-384cb7738">A large append can put all of its data descriptors in the root. Roll further descriptors into native leaves as buffered metadata crosses the existing size target. Account for row IDs across root and leaf boundaries and clean up files owned by abandoned attempts.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -436,7 +439,7 @@ Test plan: Force multiple leaves in fast and merge append. Rebase a staged commi
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Compact small native leaves during v4 merge append <small>· 5d4f4e879</small></summary><pre>Compact eligible small native leaves during merge append so repeated appends can recover from fragmented metadata. Bound the amount of old metadata read by the configured target and preserve inherited tracking and live delete vectors.
+<details><summary>Core: Compact small native leaves during v4 merge append <small>· 5d4f4e879</small></summary><pre id="patch-5d4f4e879">Compact eligible small native leaves during merge append so repeated appends can recover from fragmented metadata. Bound the amount of old metadata read by the configured target and preserve inherited tracking and live delete vectors.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -448,7 +451,7 @@ Test plan: Apply two mutations to a native leaf, carry its cumulative mask throu
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Validate external v4 append leaves and count colocated deletes <small>· 98b18a5b7</small></summary><pre>An external leaf descriptor alone cannot prove that its contents are new. Check stored tracking and counts before incorporating the leaf, and include its colocated vectors in snapshot summaries. The input remains caller-owned when validation fails.
+<details><summary>Core: Validate external v4 append leaves and count colocated deletes <small>· 98b18a5b7</small></summary><pre id="patch-98b18a5b7">An external leaf descriptor alone cannot prove that its contents are new. Check stored tracking and counts before incorporating the leaf, and include its colocated vectors in snapshot summaries. The input remains caller-owned when validation fails.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -460,7 +463,7 @@ Test plan: Append a mixed-spec external leaf with a real Puffin vector through b
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Roll live v4 deletion vector updates into native leaves <small>· 1283e3454</small></summary><pre>A row-level update can produce many live descriptors even when it adds no data files. Apply the same leaf size policy to updated live records while preserving the previous metadata needed for change detection.
+<details><summary>Core: Roll live v4 deletion vector updates into native leaves <small>· 1283e3454</small></summary><pre id="patch-1283e3454">A row-level update can produce many live descriptors even when it adds no data files. Apply the same leaf size policy to updated live records while preserving the previous metadata needed for change detection.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -472,7 +475,7 @@ Test plan: Force updated files to spill across native leaves. Check paired chang
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Preserve colocated deletion vectors on data file appends <small>· 87337a6b7</small></summary><pre>Importing a data file with an existing row vector requires preserving that vector while allocating destination row IDs. Include the vector in the destination snapshot’s delete totals and validate the table format before accepting it.
+<details><summary>Core: Preserve colocated deletion vectors on data file appends <small>· 87337a6b7</small></summary><pre id="patch-87337a6b7">Importing a data file with an existing row vector requires preserving that vector while allocating destination row IDs. Include the vector in the destination snapshot’s delete totals and validate the table format before accepting it.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -484,7 +487,7 @@ Test plan: Import a previously committed data file through both append APIs, rea
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Expire snapshots with version 4 manifest trees <small>· 6b87295e3</small></summary><pre>Snapshot expiration needs file reachability across native and legacy history. Compare expired content with every retained tree by physical path and honor the selected cleanup level. Missing retained metadata prevents unsafe deletion.
+<details><summary>Core: Expire snapshots with version 4 manifest trees <small>· 6b87295e3</small></summary><pre id="patch-6b87295e3">Snapshot expiration needs file reachability across native and legacy history. Compare expired content with every retained tree by physical path and honor the selected cleanup level. Missing retained metadata prevents unsafe deletion.
 
 Related review: https://github.com/apache/iceberg/pull/19006
 
@@ -496,7 +499,7 @@ Test plan: Expire roots under all cleanup levels and across tags, branches and u
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Spark: Expire snapshots with version 4 root manifests <small>· 8e7f9cde6</small></summary><pre>Support Spark expiration across native and mixed histories by distributing retained-path subtraction. Stream entries while traversing a snapshot and keep root and legacy manifest-list deletion counts distinct.
+<details><summary>Spark: Expire snapshots with version 4 root manifests <small>· 8e7f9cde6</small></summary><pre id="patch-8e7f9cde6">Support Spark expiration across native and mixed histories by distributing retained-path subtraction. Stream entries while traversing a snapshot and keep root and legacy manifest-list deletion counts distinct.
 
 Related review: https://github.com/apache/iceberg/pull/19016
 
@@ -508,7 +511,7 @@ Test plan: Expire a middle snapshot using explicit IDs and streamed results. Ver
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Spark: Protect native files during Spark cleanup <small>· 09398e034</small></summary><pre>Spark orphan and reachable-file actions need every physical reference in a native tree. Reuse the snapshot walker for rooted tables while keeping the legacy manifest path for older tables.
+<details><summary>Spark: Protect native files during Spark cleanup <small>· 09398e034</small></summary><pre id="patch-09398e034">Spark orphan and reachable-file actions need every physical reference in a native tree. Reuse the snapshot walker for rooted tables while keeping the legacy manifest path for older tables.
 
 Related review: https://github.com/apache/iceberg/pull/19016
 
@@ -520,7 +523,7 @@ Test plan: Exercise a real Hadoop warehouse on each Spark port. Select an orphan
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Enumerate v4 content entries across metadata trees <small>· 18967a27e</small></summary><pre>Give metadata readers a common traversal for direct data, native leaves and pre-upgrade manifests. Preserve tracking, apply cumulative and change masks, and expose colocated row vectors when a caller requests logical delete descriptors.
+<details><summary>Core: Enumerate v4 content entries across metadata trees <small>· 18967a27e</small></summary><pre id="patch-18967a27e">Give metadata readers a common traversal for direct data, native leaves and pre-upgrade manifests. Preserve tracking, apply cumulative and change masks, and expose colocated row vectors when a caller requests logical delete descriptors.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -532,7 +535,7 @@ Test plan: Read a real colocated vector through the native metadata traversal. V
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Read v4 file and entry metadata tables <small>· 5834ef0f9</small></summary><pre>Read the file and entry metadata relations through native roots and mixed history. Preserve the difference between physical tracked entries and live logical data and delete descriptors. History scans retain the existing semantics of shared legacy manifests.
+<details><summary>Core: Read v4 file and entry metadata tables <small>· 5834ef0f9</small></summary><pre id="patch-5834ef0f9">Read the file and entry metadata relations through native roots and mixed history. Preserve the difference between physical tracked entries and live logical data and delete descriptors. History scans retain the existing semantics of shared legacy manifests.
 
 Related review: https://github.com/apache/iceberg/pull/18816
 
@@ -544,7 +547,7 @@ Test plan: Scan native and upgraded tables, time travel, project nested fields a
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Expose root and leaf manifests in v4 metadata tables <small>· 92576fc88</small></summary><pre>Expose roots and their referenced leaves through the manifest relations. A root can describe several kinds of content and a leaf may span partition specs. Preserve these cases in V4 projections and distinguish a root row from its children.
+<details><summary>Core: Expose root and leaf manifests in v4 metadata tables <small>· 92576fc88</small></summary><pre id="patch-92576fc88">Expose roots and their referenced leaves through the manifest relations. A root can describe several kinds of content and a leaf may span partition specs. Preserve these cases in V4 projections and distinguish a root row from its children.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -556,7 +559,7 @@ Test plan: Read direct-only and mixed-spec trees, compare direct and leaf counts
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Aggregate partition metadata from native roots <small>· b8318b100</small></summary><pre>Compute partition totals from the selected root, keeping live data files and colocated row vectors distinct. Use modification tracking for the last update and preserve a contributing file’s spec when its adding snapshot has expired.
+<details><summary>Core: Aggregate partition metadata from native roots <small>· b8318b100</small></summary><pre id="patch-b8318b100">Compute partition totals from the selected root, keeping live data files and colocated row vectors distinct. Use modification tracking for the last update and preserve a contributing file’s spec when its adding snapshot has expired.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -568,7 +571,7 @@ Test plan: Check totals before and after a DV update, include a zero-row file, a
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Plan position deletes from native roots <small>· 93988b5eb</small></summary><pre>Plan positional deletes from native trees with the owning data file’s partition and the vector’s exact Puffin byte range. Apply base-table and metadata partition filters independently and preserve historical scan selection.
+<details><summary>Core: Plan position deletes from native roots <small>· 93988b5eb</small></summary><pre id="patch-93988b5eb">Plan positional deletes from native trees with the owning data file’s partition and the vector’s exact Puffin byte range. Apply base-table and metadata partition filters independently and preserve historical scan selection.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -580,7 +583,7 @@ Test plan: Write two logical vectors in a shared container, project individual r
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Read typed metrics for v4 metadata tables <small>· 5522de0ce</small></summary><pre>Preserve the selected file statistics when exposing native descriptors to SQL. Resolve typed content statistics against the table schema and maintain the semantics of missing values.
+<details><summary>Core: Read typed metrics for v4 metadata tables <small>· 5522de0ce</small></summary><pre id="patch-5522de0ce">Preserve the selected file statistics when exposing native descriptors to SQL. Resolve typed content statistics against the table schema and maintain the semantics of missing values.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -592,7 +595,7 @@ Test plan: Check metric maps, readable metrics and nested projections on native 
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Validate v4 content metadata across manifest and schema changes <small>· 1a259e81e</small></summary><pre>A root can retain masked entries, earlier partition specs and files with column metadata. Keep native tracked status and modification lineage visible to metadata scans, including serialized tasks. Reject unsupported overlay reads explicitly.
+<details><summary>Core: Validate v4 content metadata across manifest and schema changes <small>· 1a259e81e</small></summary><pre id="patch-1a259e81e">A root can retain masked entries, earlier partition specs and files with column metadata. Keep native tracked status and modification lineage visible to metadata scans, including serialized tasks. Reject unsupported overlay reads explicitly.
 
 Related review: https://github.com/apache/iceberg/pull/18816
 
@@ -604,7 +607,7 @@ Test plan: Read current and retired entries across native and legacy leaves, inc
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Bind external v4 manifest appends to their validated table location <small>· 2c5333a1b</small></summary><pre>Concurrent relocation can give a previously validated external leaf or its child paths a different meaning. Reject a pending external-manifest append if its table base changes before a retry and preserve ownership of the caller’s manifest.
+<details><summary>Core: Bind external v4 manifest appends to their validated table location <small>· 2c5333a1b</small></summary><pre id="patch-2c5333a1b">Concurrent relocation can give a previously validated external leaf or its child paths a different meaning. Reject a pending external-manifest append if its table base changes before a retry and preserve ownership of the caller’s manifest.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -616,7 +619,7 @@ Test plan: Relocate between staging and commit for fast and merge append. Exerci
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Core: Retain partition specs for terminal v4 entries during expiration <small>· 94b6d5ebe</small></summary><pre>An expired data snapshot can leave a terminal file descriptor in a retained root or leaf. Preserve its partition spec while cleaning table metadata so a historical entry stays decodable.
+<details><summary>Core: Retain partition specs for terminal v4 entries during expiration <small>· 94b6d5ebe</small></summary><pre id="patch-94b6d5ebe">An expired data snapshot can leave a terminal file descriptor in a retained root or leaf. Preserve its partition spec while cleaning table metadata so a historical entry stays decodable.
 
 Related review: https://github.com/apache/iceberg/pull/19006
 
@@ -628,7 +631,7 @@ Test plan: Drop the final old-spec file, expire the older snapshot with metadata
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated this change and its regression tests for local Iceberg V4 support.</pre></details>
-<details><summary>Spark: Exercise native manifests, metadata tables and retention end to end <small>· 0c4fd68b6</small></summary><pre>Extend the local Spark runtime harness with separate tests for adaptive append, manifest-backed metadata tables and physical snapshot expiration. Check catalog state, on-disk layout and SQL output together.
+<details><summary>Spark: Exercise native manifests, metadata tables and retention end to end <small>· 0c4fd68b6</small></summary><pre id="patch-0c4fd68b6">Extend the local Spark runtime harness with separate tests for adaptive append, manifest-backed metadata tables and physical snapshot expiration. Check catalog state, on-disk layout and SQL output together.
 
 Related review: https://github.com/apache/iceberg/pull/16025
 
@@ -653,6 +656,18 @@ Test plan: Run the offline guide tests to check navigation, illustrations, execu
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex generated the guide additions, diagrams, verification report, local review drafts and documentation tests.</pre></details>
 <!-- native-drafts-end -->
+<details><summary>Docs: Map Spark V4 operations to their implementation commits</summary><pre>Trace each Spark SQL operation to its SDK entry points and the commits that implement them. Show the upstream foundation, conditional paths and verification cases in an offline dependency graph.
+
+Related review: https://github.com/apache/iceberg/pull/19030
+
+Test plan: Check that every local implementation commit has a reachable node and a matching review draft, that graph dependencies are acyclic, and that cases and stored procedures match their registries. Exercise operation selection, conditional paths and draft navigation in a local browser. Compare create, insert, read, CTAS and both overwrite forms across main, the file-replacement commit and its parent, and the delivered runtime.
+
+---
+**AI Disclosure**
+- Model: GPT-6
+- Platform/Tool: OpenAI Codex
+- Human Oversight: [unknown - human to fill in]
+- Prompt Summary: Codex traced the dependencies, wrote the operation map, graph and tests, and checked the rendered guide.</pre></details>
 </main>
 <footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · December 1, 2026</footer>
 </body>

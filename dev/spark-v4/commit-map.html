@@ -1,0 +1,474 @@
+<!doctype html>
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Commits by operation · Iceberg V4 on Spark</title>
+  <link rel="stylesheet" href="guide.css">
+  <script src="commit-map.js" defer></script>
+</head>
+<body>
+<header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
+<a href="operations.html">SQL & procedures</a>
+<a href="native-metadata.html">Manifests &amp; retention</a>
+<a href="commit-map.html" aria-current="page">Commit map</a>
+<a href="community.html">Specification & community</a>
+<a href="review.html">Build & review</a>
+</nav></div></header>
+<main>
+<h1>Which commits does a Spark operation need?</h1>
+<p class="lead">For a first insert and read on a plain V4 table, the catalog, native append writer and snapshot planner already exist on upstream main. Overwriting the same row reaches a different writer. Follow an operation below to see exactly where the local changes enter.</p>
+<div class="toc"><a href="#explore">Dependency graph</a> <a href="#overview-diagram">Compare paths</a> <a href="#overwrite-boundary">Overwrite boundary</a> <a href="#operations">Operations and tests</a> <a href="#procedures">Stored procedures</a> <a href="#commits">Commit index</a> <a href="review.html#results">Verified runtime</a></div>
+<h2 id="explore">Follow one operation</h2>
+<p>The arrows run from a supporting capability to its consumer. Each box lists the commit or commits behind that capability. A dashed arrow adds a dependency only under the conditions in the operation table. Select a box to read the corresponding entry.</p>
+<div class="graph-controls" hidden><label for="operation">Spark operation <select id="operation"></select></label>
+<label><input type="checkbox" id="conditions"> Include conditional paths</label></div>
+<figure id="topology"><figcaption>Dependency graph <span id="graph-status" aria-live="polite"></span></figcaption><div class="diagram"></div>
+<noscript><p>The operation table and commit index below list the same dependencies and commit links.</p></noscript></figure>
+<p>These dependencies describe runtime behavior relative to main at <code>93b755334</code>. A SHA can contribute to several SQL operations. Local commit links identify the rebased stack. The recorded tests used the original revisions. A minimal cherry-pick onto a different baseline would need its own build and tests.</p>
+<details class="overview"><summary>Compare six paths through the implementation</summary>
+<figure id="overview-diagram"><figcaption>From the shared manifest code to Spark operations</figcaption>
+<div class="diagram"><svg viewBox="0 0 916 432" role="group" aria-labelledby="overview-title"><title id="overview-title">Shared reader and writer dependencies for queries, file inventory, expiration, row changes and appends</title>
+<defs><marker id="overview-tip" viewBox="0 0 8 8" markerWidth="6" markerHeight="6" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#54746d"/></marker></defs>
+<path class="graph-edge" data-from="cap-records" data-to="cap-planner" d="M210 107 C225.5 107 225.5 33 241 33" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-records" data-to="cap-entries" d="M210 107 C225.5 107 225.5 107 241 107" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-records" data-to="cap-expire" d="M210 107 C225.5 107 225.5 181 241 181" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-writer" data-to="cap-append" d="M210 321 C225.5 321 225.5 284 241 284" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-writer" data-to="cap-leaf" d="M210 321 C225.5 321 225.5 395 241 395" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-planner" data-to="cap-read" d="M443 33 C458.5 33 458.5 33 474 33" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-entries" data-to="cap-files" d="M443 107 C458.5 107 458.5 107 474 107" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-expire" data-to="cap-expire-sql" d="M443 181 C458.5 181 458.5 181 474 181" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-append" data-to="cap-change" d="M443 284 C458.5 284 458.5 255 474 255" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-append" data-to="cap-fast" d="M443 284 C458.5 284 458.5 325 474 325" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-leaf" data-to="cap-spill" d="M443 395 C458.5 395 458.5 395 474 395" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-read" data-to="op-select" d="M676 33 C691.5 33 691.5 33 707 33" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-files" data-to="op-files" d="M676 107 C691.5 107 691.5 107 707 107" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-expire-sql" data-to="op-expire" d="M676 181 C691.5 181 691.5 181 707 181" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-change" data-to="op-mor" d="M676 255 C691.5 255 691.5 255 707 255" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-fast" data-to="op-fast" d="M676 325 C691.5 325 691.5 325 707 325" marker-end="url(#overview-tip)"/>
+<path class="graph-edge" data-from="cap-spill" data-to="cap-merge" d="M676 395 C691.5 395 691.5 395 707 395" marker-end="url(#overview-tip)"/>
+<a class="graph-node node-upstream" href="#cap-records" transform="translate(8 83)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Native manifest reader</text><text class="node-revision" x="9" y="38">Upstream · 1e325bd6c</text></a>
+<a class="graph-node node-upstream" href="#cap-writer" transform="translate(8 297)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Native manifest writer</text><text class="node-revision" x="9" y="38">Upstream · e10447250</text></a>
+<a class="graph-node node-upstream" href="#cap-planner" transform="translate(241 9)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Plan native files</text><text class="node-revision" x="9" y="38">Upstream · 7461b5047</text></a>
+<a class="graph-node node-local" href="#cap-entries" transform="translate(241 83)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Enumerate entries</text><text class="node-revision" x="9" y="38">Local · 18967a27e</text></a>
+<a class="graph-node node-local" href="#cap-expire" transform="translate(241 157)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Retain or expire files</text><text class="node-revision" x="9" y="38">Local · 6b87295e3</text></a>
+<a class="graph-node node-upstream" href="#cap-append" transform="translate(241 260)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Direct batch append</text><text class="node-revision" x="9" y="38">Upstream · 76e9ed166</text></a>
+<a class="graph-node node-local" href="#cap-leaf" transform="translate(241 371)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Native leaf descriptors</text><text class="node-revision" x="9" y="38">Local · 26d56c5a4</text></a>
+<a class="graph-node node-upstream" href="#cap-read" transform="translate(474 9)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Plan a snapshot scan</text><text class="node-revision" x="9" y="38">Upstream · 38d82b973</text></a>
+<a class="graph-node node-local" href="#cap-files" transform="translate(474 83)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">File and entry tables</text><text class="node-revision" x="9" y="38">Local · 5834ef0f9</text></a>
+<a class="graph-node node-local" href="#cap-expire-sql" transform="translate(474 157)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Spark expiration</text><text class="node-revision" x="9" y="38">Local · 8e7f9cde6</text></a>
+<a class="graph-node node-local" href="#cap-change" transform="translate(474 231)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Replace files or vectors</text><text class="node-revision" x="9" y="38">Local · 40a6ce0d5</text></a>
+<a class="graph-node node-local" href="#cap-fast" transform="translate(474 301)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Fast append</text><text class="node-revision" x="9" y="38">Local · c7ddb378c</text></a>
+<a class="graph-node node-local" href="#cap-spill" transform="translate(474 371)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Roll data into leaves</text><text class="node-revision" x="9" y="38">Local · 384cb7738</text></a>
+<a class="graph-node node-operation" href="#op-select" transform="translate(707 9)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">SELECT</text><text class="node-revision" x="9" y="38">Read rows in a snapshot</text></a>
+<a class="graph-node node-operation" href="#op-files" transform="translate(707 83)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">SELECT FROM …files</text><text class="node-revision" x="9" y="38">Inspect file descriptors</text></a>
+<a class="graph-node node-operation" href="#op-expire" transform="translate(707 157)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">CALL expire_snapshots</text><text class="node-revision" x="9" y="38">Reclaim old physical files</text></a>
+<a class="graph-node node-operation" href="#op-mor" transform="translate(707 231)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Merge-on-read DML</text><text class="node-revision" x="9" y="38">UPDATE, DELETE, MERGE</text></a>
+<a class="graph-node node-operation" href="#op-fast" transform="translate(707 301)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Streaming append</text><text class="node-revision" x="9" y="38">Fast append selected</text></a>
+<a class="graph-node node-local" href="#cap-merge" transform="translate(707 371)"><rect width="202" height="49" rx="6"/><text class="node-label" x="9" y="21">Compact small leaves</text><text class="node-revision" x="9" y="38">Local · 5d4f4e879</text></a>
+</svg></div></figure>
+<p>The middle column shows why an implementation of file inventory cannot by itself make expiration safe. Both read manifest records, but expiration must compare every retained reference before it can delete a physical file. The operation selector above shows the other prerequisites and conditional paths for each endpoint.</p></details>
+<h3 id="overwrite-boundary">At which commit does overwrite start working?</h3>
+<p>The revision column identifies the original tested builds. Its local links open the corresponding rebased drafts. Four independently built runtimes ran the same statements with Spark 4.1.4 and a fresh SQLite catalog each time. All four created a V4 table, inserted and read a row, and created a second table using CTAS. Both stored tables had native Parquet roots. Static overwrite and replacement as select first passed at the file-replacement commit in this adjacent-revision comparison.</p>
+<div class="scroll"><table><thead><tr><th scope="col">Tested revision</th><th scope="col">INSERT OVERWRITE</th><th scope="col">REPLACE TABLE AS SELECT</th></tr></thead><tbody>
+<tr><td>Upstream main<br><a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658"><code>93b755334</code></a></td><td>Rejected. Original row still read as 1.</td><td>Rejected. Original row still read as 1.</td></tr>
+<tr><td>Parent of the replacement commit<br><a href="review.html#patch-a10e20e71"><code>acdd30411</code></a></td><td>Rejected. Original row still read as 1.</td><td>Rejected. Original row still read as 1.</td></tr>
+<tr><td>File-replacement commit<br><a href="review.html#patch-40a6ce0d5"><code>44e313d91</code></a></td><td>Committed. New row read as 2.</td><td>Committed. New row read as 2.</td></tr>
+<tr><td>Verified Spark runtime<br><a href="review.html#patch-0c4fd68b6"><code>9ad818815</code></a></td><td>Committed. New row read as 2.</td><td>Committed. New row read as 2.</td></tr>
+</tbody></table></div>
+<details><summary>SQL used to check the boundary</summary>
+<p>Run these in a new local catalog for each runtime. On the two earlier revisions, execute each overwrite independently and read the target again after the error. Both operations report <code>Cannot remove data files in v4</code>.</p>
+<pre><code>CREATE NAMESPACE local.t;
+CREATE TABLE local.t.simple (id INT) USING iceberg TBLPROPERTIES ('format-version'='4');
+INSERT INTO local.t.simple VALUES (1);
+SELECT id FROM local.t.simple;
+CREATE TABLE local.t.staged USING iceberg TBLPROPERTIES ('format-version'='4') AS SELECT 1 AS id;
+INSERT OVERWRITE local.t.simple VALUES (2);
+REPLACE TABLE local.t.staged USING iceberg TBLPROPERTIES ('format-version'='4') AS SELECT 2 AS id;
+SELECT id FROM local.t.simple;
+SELECT id FROM local.t.staged;</code></pre></details>
+<h2 id="operations">Operations and tests</h2>
+<p>Select an operation name to draw its graph. The second column explains its ordinary execution path. Follow the third column when its condition applies. Case names run against the assembled Spark 4.1.4 runtime in the <a href="../spark-v4-e2e.py">local harness</a>. The linked PR drafts also name the owning SDK or engine tests.</p>
+<div class="scroll"><table class="operation-map"><thead><tr><th scope="col">Operation</th><th scope="col">Ordinary path</th><th scope="col">Conditional path</th><th scope="col">Verification</th></tr></thead><tbody>
+<tr id="op-basic">
+<th scope="row">First write and read</th>
+<td class="basis"><a href="#cap-catalog">Table metadata</a>, <a href="#cap-append">Direct batch append</a>, <a href="#cap-read">Native snapshot scan</a><p>Create an empty plain V4 table, insert one batch and SELECT the row. The catalog, writer and scan planner are already on main.</p></td>
+<td class="conditional">—</td>
+<td><code>--case history</code></td></tr>
+<tr id="op-create">
+<th scope="row">CREATE or REPLACE TABLE</th>
+<td class="basis"><a href="#cap-catalog">Table metadata</a><p>Without AS SELECT the catalog writes replacement or initial table metadata. The schema, partition spec and properties describe future writes.</p></td>
+<td class="conditional"><a href="#cap-keys">Keys and write checks</a>, <a href="#cap-schema">Schema validation</a>, <a href="#cap-stats">Stats-only definitions</a>, <a href="#cap-defaults">Expression defaults</a><p>Identifier fields on upgrade, schema edits involving constraints, stats-only fields and expression defaults engage the corresponding checks. The history case exercises plain CREATE and ALTER; the partitions case exercises staged replacement with data.</p></td>
+<td><code>--case history</code></td></tr>
+<tr id="op-select">
+<th scope="row">SELECT a snapshot</th>
+<td class="basis"><a href="#cap-read">Native snapshot scan</a><p>Select the snapshot and plan its live data files. This also serves a time-travel SELECT after the ref or timestamp has been resolved.</p></td>
+<td class="conditional"><a href="#cap-old-deletes">Apply legacy deletes</a>, <a href="#cap-filter">Plan typed filters</a>, <a href="#cap-paths">Resolve table paths</a>, <a href="#cap-overlay">Detect leaf overlays</a><p>Legacy leaves with deletes, specialized filters, relative paths and column overlays each exercise different reader behavior.</p></td>
+<td><code>--case history</code> <code>--case upgrade</code></td></tr>
+<tr id="op-insert">
+<th scope="row">INSERT INTO</th>
+<td class="basis"><a href="#cap-append">Direct batch append</a><p>Batch writes call newAppend(). The upstream direct writer covers a small insert of ordinary new data.</p></td>
+<td class="conditional"><a href="#cap-empty">Retain empty files</a>, <a href="#cap-spill">Roll data to leaves</a>, <a href="#cap-merge">Compact small leaves</a>, <a href="#cap-append-dv">Append files with DVs</a>, <a href="#cap-keys">Keys and write checks</a><p>Carried empty files, large inputs, eligible small leaves, inherited vectors or declared constraints engage the corresponding paths.</p></td>
+<td><code>--case history</code> <code>--case adaptive-appends</code></td></tr>
+<tr id="op-ctas">
+<th scope="row">CREATE TABLE AS SELECT</th>
+<td class="basis"><a href="#cap-catalog">Table metadata</a>, <a href="#cap-append">Direct batch append</a><p>SparkCatalog stages creation. Spark 4.1.4 appends the result through the staged table, then publishes the transaction. For an Iceberg source its SELECT also uses the appropriate source scan.</p></td>
+<td class="conditional">—</td>
+<td><code>--case partitions</code></td></tr>
+<tr id="op-rtas">
+<th scope="row">REPLACE TABLE AS SELECT</th>
+<td class="basis"><a href="#cap-catalog">Table metadata</a>, <a href="#cap-change">File replacements</a><p>SparkCatalog stages replacement. Spark 4.1.4 submits an overwrite with a true predicate against the staged table and commits the transaction. This uses the native file-change writer.</p></td>
+<td class="conditional"><a href="#cap-conflict">Conflict validation</a><p>The write uses the applicable overwrite and isolation settings.</p></td>
+<td><code>--case partitions</code></td></tr>
+<tr id="op-static">
+<th scope="row">INSERT OVERWRITE by filter</th>
+<td class="basis"><a href="#cap-change">File replacements</a><p>Static overwrite calls newOverwrite() and selects outgoing files by filter. An always-true filter replaces the table’s contents.</p></td>
+<td class="conditional"><a href="#cap-conflict">Conflict validation</a><p>Concurrent changes since a validated snapshot require conflict checks.</p></td>
+<td><code>--case history</code></td></tr>
+<tr id="op-dynamic">
+<th scope="row">Dynamic partition overwrite</th>
+<td class="basis"><a href="#cap-change">File replacements</a><p>With dynamic partition overwrite enabled, Spark calls newReplacePartitions(). Only partitions represented in the new input are replaced.</p></td>
+<td class="conditional"><a href="#cap-conflict">Conflict validation</a><p>Intervening commits must satisfy the requested isolation level.</p></td>
+<td><code>--case partitions</code></td></tr>
+<tr id="op-truncate">
+<th scope="row">TRUNCATE or whole-file DELETE</th>
+<td class="basis"><a href="#cap-change">File replacements</a><p>Spark can push a whole-table or metadata-resolvable delete to deleteWhere(). The SDK retires matching files and publishes the new snapshot.</p></td>
+<td class="conditional">—</td>
+<td><code>--case partitions</code></td></tr>
+<tr id="op-cow">
+<th scope="row">Copy-on-write row DML</th>
+<td class="basis"><a href="#cap-read">Native snapshot scan</a>, <a href="#cap-change">File replacements</a><p>UPDATE, DELETE or MERGE scans affected files and writes replacement data files. newOverwrite() retires the originals; old snapshots retain their original rows.</p></td>
+<td class="conditional"><a href="#cap-conflict">Conflict validation</a><p>When other writers commit after the scan, validate on the target branch.</p></td>
+<td><code>--case copy-on-write</code></td></tr>
+<tr id="op-mor">
+<th scope="row">Merge-on-read row DML</th>
+<td class="basis"><a href="#cap-read">Native snapshot scan</a>, <a href="#cap-change">File replacements</a><p>UPDATE, DELETE or MERGE can use newRowDelta(). Spark produces Puffin row-deletion vectors and any new rows. The SDK records a changed vector against its data file.</p></td>
+<td class="conditional"><a href="#cap-conflict">Conflict validation</a>, <a href="#cap-roll-dv">Roll modified entries</a><p>Validate concurrent file changes and roll live modified descriptors into leaves when the metadata grows.</p></td>
+<td><code>--case merge-on-read</code> <code>--case shared-vectors</code></td></tr>
+<tr id="op-adaptive">
+<th scope="row">Adaptive merge append</th>
+<td class="basis"><a href="#cap-merge">Compact small leaves</a><p>Batch newAppend() writes small roots directly, spills larger groups and can compact eligible small leaves. Masked positions and row IDs must survive compaction.</p></td>
+<td class="conditional"><a href="#cap-roll-dv">Roll modified entries</a><p>Row-level mutations can also roll modified survivors into leaves.</p></td>
+<td><code>--case adaptive-appends</code></td></tr>
+<tr id="op-fast">
+<th scope="row">Fast streaming append</th>
+<td class="basis"><a href="#cap-fast">Fast append</a><p>Set use-merge-append-for-streaming=false. Fast append retains existing immutable leaves and their cumulative masks. With the default setting the sink uses newAppend().</p></td>
+<td class="conditional"><a href="#cap-spill">Roll data to leaves</a><p>New or previously direct entries can spill when the size target is reached.</p></td>
+<td><code>--case adaptive-appends</code></td></tr>
+<tr id="op-external">
+<th scope="row">Append a supplied manifest</th>
+<td class="basis"><a href="#cap-external">Validate supplied leaves</a><p>The Java appendManifest API accepts an additive input leaf after validation. Its caller supplies a manifest. SQL INSERT normally supplies newly written files.</p></td>
+<td class="conditional"><a href="#cap-fast">Fast append</a>, <a href="#cap-relocate">Retry after relocation</a><p>Fast append can use this input too. A retry after table relocation must preserve the meaning of validated paths.</p></td>
+<td>Core fast and merge append tests in the linked drafts.</td></tr>
+<tr id="op-import">
+<th scope="row">CALL add_files</th>
+<td class="basis"><a href="#cap-import">Spark file import</a><p>The Spark import path adds external data files using the append API and checks the live inventory for duplicates.</p></td>
+<td class="conditional"><a href="#cap-old-deletes">Apply legacy deletes</a><p>Duplicate checking on upgraded tables must interpret their mixed inventory.</p></td>
+<td><code>--case import</code></td></tr>
+<tr id="op-schema">
+<th scope="row">ALTER TABLE and evolve schema</th>
+<td class="basis"><a href="#cap-catalog">Table metadata</a><p>Metadata-only ADD COLUMN or partition evolution uses the existing catalog. Old files retain their data and field or spec IDs.</p></td>
+<td class="conditional"><a href="#cap-schema">Schema validation</a>, <a href="#cap-stats">Stats-only definitions</a>, <a href="#cap-defaults">Expression defaults</a>, <a href="#cap-keys">Keys and write checks</a><p>Additional metadata commits protect constraints, identifier-field transitions, stats-only fields and defaults.</p></td>
+<td><code>--case history</code></td></tr>
+<tr id="op-upgrade">
+<th scope="row">Read or write after upgrade</th>
+<td class="basis"><a href="#cap-catalog">Table metadata</a>, <a href="#cap-append">Direct batch append</a>, <a href="#cap-legacy">Read legacy leaves</a><p>After a V3-to-V4 upgrade, the first native snapshot can reference the earlier manifest files. Later inserts and historical reads must retain their meaning.</p></td>
+<td class="conditional"><a href="#cap-old-deletes">Apply legacy deletes</a>, <a href="#cap-v1">Upgrade V1 manifests</a>, <a href="#cap-keys">Keys and write checks</a><p>Older deletes, V1 inline manifests and identifier fields each add a compatibility requirement.</p></td>
+<td><code>--case upgrade</code></td></tr>
+<tr id="op-refs">
+<th scope="row">Time travel and branch refs</th>
+<td class="basis"><a href="#cap-catalog">Table metadata</a>, <a href="#cap-read">Native snapshot scan</a><p>VERSION AS OF selects an earlier snapshot. Rollback and branch fast_forward update refs. A scan plans the chosen snapshot using its own layout.</p></td>
+<td class="conditional"><a href="#cap-change">File replacements</a><p>A branch that receives file replacements also needs the native change writer. Native append cherry-pick uses legacy enumeration and remains unsupported.</p></td>
+<td><code>--case history</code> <code>--case maintenance</code></td></tr>
+<tr id="op-stream">
+<th scope="row">Incremental and streaming reads</th>
+<td class="basis"><a href="#cap-stream">Streaming source</a><p>After the source resolves its checkpoint, Spark plans added data files in the snapshot interval. Synchronous and asynchronous planners share the core route.</p></td>
+<td class="conditional"><a href="#cap-old-deletes">Apply legacy deletes</a><p>A mixed-history table may also carry legacy leaves and deletes.</p></td>
+<td><code>--case streaming</code> <code>--case upgrade</code></td></tr>
+<tr id="op-data-rewrite">
+<th scope="row">CALL rewrite_data_files</th>
+<td class="basis"><a href="#cap-read">Native snapshot scan</a>, <a href="#cap-change">File replacements</a><p>Bin-pack reads the live rows and uses RewriteFiles to replace the input files. The maintenance scenario also reads a retained older snapshot.</p></td>
+<td class="conditional"><a href="#cap-conflict">Conflict validation</a><p>Intervening file changes can invalidate a rewrite.</p></td>
+<td><code>--case maintenance</code></td></tr>
+<tr id="op-files">
+<th scope="row">File and entry relations</th>
+<td class="basis"><a href="#cap-files">File and entry tables</a><p>Query the live or all-history file and entry tables by reading native tracked descriptors. Colocated row vectors also have delete-file descriptors.</p></td>
+<td class="conditional"><a href="#cap-metrics">Typed file metrics</a>, <a href="#cap-meta-guard">Metadata read checks</a><p>Typed metrics, schema evolution or column-file overlays need additional handling. Overlays that cannot be interpreted fail the scan.</p></td>
+<td><code>--case metadata-tables</code></td></tr>
+<tr id="op-manifests">
+<th scope="row">Manifest and snapshot relations</th>
+<td class="basis"><a href="#cap-manifests">Manifest tables</a>, <a href="#cap-snapshots">Snapshots table</a><p>manifests and all_manifests expose physical roots and leaves. snapshots.root_manifest describes the pointer stored in table metadata. These are independent projections.</p></td>
+<td class="conditional">—</td>
+<td><code>--case metadata-tables</code></td></tr>
+<tr id="op-partitions">
+<th scope="row">Partition inventory</th>
+<td class="basis"><a href="#cap-partitions">Partition inventory</a><p>The partitions metadata relation aggregates live file and row-delete descriptors. This query uses a different path from the partition maintenance procedures.</p></td>
+<td class="conditional">—</td>
+<td><code>--case metadata-tables</code></td></tr>
+<tr id="op-positions">
+<th scope="row">Position delete inventory</th>
+<td class="basis"><a href="#cap-positions">Read row positions</a><p>position_deletes resolves each physical delete range and returns its row positions. Removing an entire file via a leaf bitmap creates no position-delete rows.</p></td>
+<td class="conditional">—</td>
+<td><code>--case metadata-tables</code> <code>--case shared-vectors</code></td></tr>
+<tr id="op-expire">
+<th scope="row">CALL expire_snapshots</th>
+<td class="basis"><a href="#cap-expire-sql">Spark expiration</a><p>Compare expired and retained physical paths. A tag, a reused leaf or a surviving byte range in a shared Puffin container can keep an object alive.</p></td>
+<td class="conditional"><a href="#cap-retained-spec">Keep terminal specs</a><p>Cleaning expired metadata must preserve specs referenced by terminal entries in retained snapshots.</p></td>
+<td><code>--case expiration</code> <code>--case shared-vectors</code></td></tr>
+<tr id="op-orphan">
+<th scope="row">CALL remove_orphan_files</th>
+<td class="basis"><a href="#cap-orphan">Orphan and reachable files</a><p>Compare candidates from the filesystem listing with all retained metadata and content paths. The SQL scenario checks a dry run.</p></td>
+<td class="conditional">—</td>
+<td><code>--case expiration</code></td></tr>
+<tr id="op-purge">
+<th scope="row">DROP TABLE PURGE</th>
+<td class="basis"><a href="#cap-purge">Drop and purge</a><p>Traverse owned table files and delete them when garbage collection is enabled. Plain DROP delegates to the catalog without requesting a purge.</p></td>
+<td class="conditional"><a href="#cap-orphan">Orphan and reachable files</a><p>The standalone Spark deleteReachableFiles action shares native traversal with orphan detection.</p></td>
+<td><code>--case purge</code></td></tr>
+<tr id="op-flink">
+<th scope="row">Flink and Kafka Connect</th>
+<td class="basis"><a href="#cap-flink">Flink checkpoints</a><p>Flink’s checkpoint transport has a local integration patch. Kafka Connect append uses the shared table APIs. Equality-delete CDC needs further connector work.</p></td>
+<td class="conditional"><a href="#cap-append">Direct batch append</a><p>The native append route applies when the coordinator commits new data. The recorded Flink and Kafka checks exercise connector components.</p></td>
+<td>Flink checkpoint and Kafka committer tests in the <a href="review.html#native-verification">verification report</a>.</td></tr>
+<tr id="op-proof">
+<th scope="row">Reproduce the SQL proof</th>
+<td class="basis"><a href="#cap-native-proof">Native SQL scenarios</a><p>Two test-harness commits exercise the assembled branch. Select an individual case using --case. These are verification dependencies.</p></td>
+<td class="conditional">—</td>
+<td><code>--case history</code> <code>--case partitions</code> <code>--case upgrade</code> <code>--case copy-on-write</code> <code>--case merge-on-read</code> <code>--case streaming</code> <code>--case import</code> <code>--case maintenance</code> <code>--case purge</code> <code>--case metadata-tables</code> <code>--case expiration</code> <code>--case adaptive-appends</code> <code>--case shared-vectors</code></td></tr>
+</tbody></table></div>
+<p>For <code>rewrite_manifests</code>, native changelog replay, <code>cherrypick_snapshot</code> and <code>publish_changes</code>, see the <a href="operations.html">procedure-by-procedure support and limitations</a>. Automatic leaf compaction runs inside merge append. The <code>rewrite_manifests</code> SQL action still uses legacy manifest enumeration.</p>
+<h2 id="procedures">Find a stored procedure</h2>
+<p>Every procedure registered in Spark 4.1 has an entry here. Select a procedure name for its arguments and verification status. An open implementation requirement has no local commit that completes it.</p>
+<div class="scroll"><table><thead><tr><th scope="col">Procedure</th><th scope="col">Implementation</th><th scope="col">How V4 affects the call</th></tr></thead><tbody>
+<tr><td><a href="operations.html#rollback_to_snapshot"><code>rollback_to_snapshot</code></a>, <a href="operations.html#rollback_to_timestamp"><code>rollback_to_timestamp</code></a>, <a href="operations.html#set_current_snapshot"><code>set_current_snapshot</code></a>, <a href="operations.html#fast_forward"><code>fast_forward</code></a>, <a href="operations.html#ancestors_of"><code>ancestors_of</code></a></td><td><a href="#cap-catalog">Table metadata</a></td><td>These operations walk parent IDs or change a ref. Reading the selected snapshot then uses its format-specific planner.</td></tr>
+<tr><td><a href="operations.html#register_table"><code>register_table</code></a></td><td><a href="#cap-catalog">Table metadata</a></td><td>Registration sets a catalog pointer to an existing metadata file. Its subsequent reads use the usual snapshot path.</td></tr>
+<tr><td><a href="operations.html#add_files"><code>add_files</code></a>, <a href="operations.html#snapshot"><code>snapshot</code></a>, <a href="operations.html#migrate"><code>migrate</code></a></td><td><a href="#op-import">Import data files</a></td><td>add_files has a local import and duplicate-check scenario. snapshot and migrate share import machinery. Their catalog-specific operations were inspected separately.</td></tr>
+<tr><td><a href="operations.html#rewrite_data_files"><code>rewrite_data_files</code></a></td><td><a href="#op-data-rewrite">Replace data files</a></td><td>The SQL bin-pack scenario rewrites files and preserves both current rows and time travel.</td></tr>
+<tr><td><a href="operations.html#rewrite_position_delete_files"><code>rewrite_position_delete_files</code></a></td><td><a href="#op-positions">Plan delete ranges</a></td><td>An all-Puffin table exercises the zero-rewrite path. Rewriting standalone legacy position deletes has separate requirements.</td></tr>
+<tr><td><a href="operations.html#expire_snapshots"><code>expire_snapshots</code></a></td><td><a href="#op-expire">Compare retained snapshots</a></td><td>Core identifies retained paths. Spark distributes the comparison and returns deletion counts.</td></tr>
+<tr><td><a href="operations.html#remove_orphan_files"><code>remove_orphan_files</code></a></td><td><a href="#op-orphan">Compare a storage listing</a></td><td>Spark must enumerate every retained native path before treating a listed file as an orphan.</td></tr>
+<tr><td><a href="operations.html#compute_table_stats"><code>compute_table_stats</code></a></td><td><a href="#op-select">Read data for sketches</a></td><td>Uses the data scan and an existing statistics-file commit path. The local SQL harness does not assert sketch output.</td></tr>
+<tr><td><a href="operations.html#rewrite_manifests"><code>rewrite_manifests</code></a>, <a href="operations.html#compute_partition_stats"><code>compute_partition_stats</code></a>, <a href="operations.html#rewrite_table_path"><code>rewrite_table_path</code></a></td><td>Native implementation still needed</td><td>These actions still enumerate legacy manifests. Native merge-append compaction and querying the partitions relation have independent implementations.</td></tr>
+<tr><td><a href="operations.html#cherrypick_snapshot"><code>cherrypick_snapshot</code></a>, <a href="operations.html#publish_changes"><code>publish_changes</code></a></td><td>Native append replay still needed</td><td>Cherry-picking a native append enumerates its added files before the fast-forward check. Publishing a staged append delegates to the same operation.</td></tr>
+<tr><td><a href="operations.html#create_changelog_view"><code>create_changelog_view</code></a></td><td>Native changelog planning still needed</td><td>The existing append-interval planner covers incremental appends. A changelog also needs removals and row-level changes.</td></tr>
+</tbody></table></div>
+<h2 id="commits">Commit index</h2>
+<p>Local hashes open the PR draft and test plan on this machine. To read the patch and its tests together, run <code>git show &lt;sha&gt;</code> in this checkout. Upstream hashes identify the main-branch baseline or the commit that introduced the native code. The prerequisite column records the functional relationships used in the graph.</p>
+<div class="scroll"><table class="capability-map"><thead><tr><th scope="col">Capability</th><th scope="col">Code or tests</th><th scope="col">Uses</th><th scope="col">Commit</th></tr></thead><tbody>
+<tr id="cap-catalog" data-kind="Upstream">
+<th scope="row">Table metadata</th><td>The catalog creates table metadata, stages a transaction and updates snapshot refs. An empty CREATE needs no root manifest. This SHA identifies the upstream baseline used for the original runtime tests.</td>
+<td class="depends">—</td>
+<td class="patches">Upstream<br><a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658" title="Revert &quot;Infra: Automate runtime-deps baseline regeneration...&quot; (#19223)"><code>93b755334</code></a></td></tr>
+<tr id="cap-records" data-kind="Upstream">
+<th scope="row">Read manifest records</th><td>Decode native tracked entries with the V4 manifest reader. Metadata tables and retention can traverse these records independently of a Spark table scan.</td>
+<td class="depends">—</td>
+<td class="patches">Upstream<br><a href="https://github.com/apache/iceberg/commit/1e325bd6cec4cb19536a5d2577723a3570c43983" title="Core: Add v4 manifest reader (#16958)"><code>1e325bd6c</code></a></td></tr>
+<tr id="cap-planner" data-kind="Upstream">
+<th scope="row">Plan native files</th><td>Group native data files and their row deletes into file scan tasks. The batch scan adapter and incremental planner both use this file planner.</td>
+<td class="depends"><a href="#cap-records">Read manifest records</a></td>
+<td class="patches">Upstream<br><a href="https://github.com/apache/iceberg/commit/7461b5047638fe07285a175a3e113e73fc5e19de" title="Core: Add V4 file planner (#17541)"><code>7461b5047</code></a></td></tr>
+<tr id="cap-writer" data-kind="Upstream">
+<th scope="row">Write native manifests</th><td>Serialize native tracked records into a root or leaf manifest. The upstream direct writer and local leaf descriptor changes share this representation.</td>
+<td class="depends">—</td>
+<td class="patches">Upstream<br><a href="https://github.com/apache/iceberg/commit/e10447250d41872e7f6c44a035b88c9490c2be43" title="Core: Add V4ManifestWriter (#18984)"><code>e10447250</code></a></td></tr>
+<tr id="cap-bitmap" data-kind="Upstream">
+<th scope="row">Read leaf masks</th><td>Read the cumulative bitmap of retired leaf positions. Readers and compacting writers must honor it when materializing live entries.</td>
+<td class="depends"><a href="#cap-records">Read manifest records</a></td>
+<td class="patches">Upstream<br><a href="https://github.com/apache/iceberg/commit/729e650b9e0a9f706ea8bea795b3a6dfb58e306b" title="Core: Support manifest DVs in V4ManifestReader, remove includeAll (#18248)"><code>729e650b9</code></a></td></tr>
+<tr id="cap-read" data-kind="Upstream">
+<th scope="row">Native snapshot scan</th><td>A scan selects a snapshot, then uses the native file planner to turn a root and its leaves into data file tasks with applicable row deletes.</td>
+<td class="depends"><a href="#cap-planner">Plan native files</a></td>
+<td class="patches">Upstream<br><a href="https://github.com/apache/iceberg/commit/38d82b9730ac18dddf1b7779546bfcca16520399" title="Core: Plan v4 root-manifest snapshots with the file planner (#18884)"><code>38d82b973</code></a></td></tr>
+<tr id="cap-append" data-kind="Upstream">
+<th scope="row">Direct batch append</th><td>MergeAppend can commit simple data descriptors in a Parquet root. This is enough for the first batch insert into a plain V4 table.</td>
+<td class="depends"><a href="#cap-writer">Write native manifests</a></td>
+<td class="patches">Upstream<br><a href="https://github.com/apache/iceberg/commit/76e9ed1663056af861d72db065ceea06ae21ff34" title="Core: Implement minimal v4 writes in MergingSnapshotProducer (#19030)"><code>76e9ed166</code></a></td></tr>
+<tr id="cap-legacy" data-kind="Local">
+<th scope="row">Read legacy leaves</th><td>A native root can point at a data manifest from an earlier format. Dispatch to its reader and preserve row IDs.</td>
+<td class="depends"><a href="#cap-records">Read manifest records</a></td>
+<td class="patches">Local<br><a href="review.html#patch-5cb73d031" title="Core: Read pre-v4 data manifests from a v4 root"><code>5cb73d031</code></a></td></tr>
+<tr id="cap-old-deletes" data-kind="Local">
+<th scope="row">Apply legacy deletes</th><td>Apply position and equality deletes carried in legacy delete manifests after upgrading. New V4 row deletes use vectors.</td>
+<td class="depends"><a href="#cap-planner">Plan native files</a>, <a href="#cap-legacy">Read legacy leaves</a></td>
+<td class="patches">Local<br><a href="review.html#patch-f7528380f" title="Core: Apply carried-forward delete manifests to v4 scans"><code>f7528380f</code></a></td></tr>
+<tr id="cap-v1" data-kind="Local">
+<th scope="row">Upgrade V1 manifests</th><td>Recover omitted counts and upgrade snapshots with an inline V1 manifest list.</td>
+<td class="depends"><a href="#cap-legacy">Read legacy leaves</a></td>
+<td class="patches">Local<br><a href="review.html#patch-f8c3b1c4c" title="Core: Upgrade inline v1 manifests and recover omitted counts"><code>f8c3b1c4c</code></a></td></tr>
+<tr id="cap-empty" data-kind="Local">
+<th scope="row">Retain empty files</th><td>Keep zero-record data files from earlier snapshots when carrying metadata into a new root.</td>
+<td class="depends"><a href="#cap-append">Direct batch append</a></td>
+<td class="patches">Local<br><a href="review.html#patch-f5808a081" title="Core: Retain empty files when carrying v4 metadata forward"><code>f5808a081</code></a></td></tr>
+<tr id="cap-paths" data-kind="Local">
+<th scope="row">Resolve table paths</th><td>Resolve relative references against the table base, including bases with trailing slashes. Commit cleanup resolves relative manifest paths before deleting owned files.</td>
+<td class="depends">—</td>
+<td class="patches">Local<br><a href="review.html#patch-34a0f7f15" title="Core: Preserve v4 table bases during relative path resolution"><code>34a0f7f15</code></a> · <a href="review.html#patch-392c46fe3" title="Core: Resolve relative manifest paths during commit cleanup"><code>392c46fe3</code></a></td></tr>
+<tr id="cap-overlay" data-kind="Local">
+<th scope="row">Detect leaf overlays</th><td>Stop a scan if a column-file overlay would change the interpretation of leaf manifest entries.</td>
+<td class="depends"><a href="#cap-read">Native snapshot scan</a></td>
+<td class="patches">Local<br><a href="review.html#patch-f69e749af" title="Core: Detect column-file overlays when planning v4 leaves"><code>f69e749af</code></a></td></tr>
+<tr id="cap-filter" data-kind="Local">
+<th scope="row">Plan typed filters</th><td>Keep eligible files when a nullable parent struct is absent and interpret projected geospatial bounds by coordinate field ID. These fixes cover different predicates and types.</td>
+<td class="depends"><a href="#cap-read">Native snapshot scan</a></td>
+<td class="patches">Local<br><a href="review.html#patch-a427c3a8a" title="Core: Keep files with absent struct parents for v4 notNaN filters"><code>a427c3a8a</code></a> · <a href="review.html#patch-cf2a4e872" title="Core: Read projected v4 geospatial bounds by coordinate ID"><code>cf2a4e872</code></a></td></tr>
+<tr id="cap-constraints" data-kind="Local">
+<th scope="row">Constraint metadata</th><td>Round-trip constraint declarations and their snapshot status through metadata updates.</td>
+<td class="depends"><a href="#cap-catalog">Table metadata</a></td>
+<td class="patches">Local<br><a href="review.html#patch-263730949" title="API, Core: Preserve table constraints and snapshot statuses"><code>263730949</code></a></td></tr>
+<tr id="cap-keys" data-kind="Local">
+<th scope="row">Keys and write checks</th><td>Convert eligible identifier fields on upgrade and validate writes against supported constraint semantics.</td>
+<td class="depends"><a href="#cap-constraints">Constraint metadata</a></td>
+<td class="patches">Local<br><a href="review.html#patch-f7995b6bc" title="Core: Carry identifier keys into v4 and validate constrained writes"><code>f7995b6bc</code></a></td></tr>
+<tr id="cap-schema" data-kind="Local">
+<th scope="row">Schema validation</th><td>Reject schema edits that invalidate a field reference in a constraint.</td>
+<td class="depends"><a href="#cap-constraints">Constraint metadata</a></td>
+<td class="patches">Local<br><a href="review.html#patch-6939c2541" title="Core: Validate constraint references during schema evolution"><code>6939c2541</code></a></td></tr>
+<tr id="cap-stats" data-kind="Local">
+<th scope="row">Stats-only definitions</th><td>Retain stats-only definitions on a metadata commit and guard rewrites that cannot preserve their values.</td>
+<td class="depends"><a href="#cap-catalog">Table metadata</a></td>
+<td class="patches">Local<br><a href="review.html#patch-a10e20e71" title="Core: Preserve stats-only definitions across metadata commits"><code>a10e20e71</code></a></td></tr>
+<tr id="cap-defaults" data-kind="Local">
+<th scope="row">Expression defaults</th><td>Detect unsupported expression defaults before parsing a struct literal. This is a compatibility check.</td>
+<td class="depends"><a href="#cap-catalog">Table metadata</a></td>
+<td class="patches">Local<br><a href="review.html#patch-4807f1140" title="Core: Reject expression defaults before parsing struct literals"><code>4807f1140</code></a></td></tr>
+<tr id="cap-change" data-kind="Local">
+<th scope="row">File replacements</th><td>Commit removals, replacements, new data and colocated row deletion vectors in a native root. Supports partition replacement and removal by filter.</td>
+<td class="depends"><a href="#cap-append">Direct batch append</a></td>
+<td class="patches">Local<br><a href="review.html#patch-40a6ce0d5" title="Core: Commit file replacements and deletion vectors in v4 roots"><code>40a6ce0d5</code></a></td></tr>
+<tr id="cap-conflict" data-kind="Local">
+<th scope="row">Conflict validation</th><td>Inspect intervening native snapshots on the target branch when validation requests isolation from conflicting file or DV changes.</td>
+<td class="depends"><a href="#cap-change">File replacements</a></td>
+<td class="patches">Local<br><a href="review.html#patch-46697d9d3" title="Core: Validate concurrent file changes across v4 roots"><code>46697d9d3</code></a></td></tr>
+<tr id="cap-leaf" data-kind="Local">
+<th scope="row">Native leaf descriptors</th><td>Record the file format and partition-spec identity needed for a native leaf descriptor.</td>
+<td class="depends"><a href="#cap-writer">Write native manifests</a></td>
+<td class="patches">Local<br><a href="review.html#patch-26d56c5a4" title="Core: Record the partition spec and format of native v4 leaves"><code>26d56c5a4</code></a></td></tr>
+<tr id="cap-fast" data-kind="Local">
+<th scope="row">Fast append</th><td>Route newFastAppend through the root writer. Carry existing immutable leaves forward and retain assigned row IDs on retry.</td>
+<td class="depends"><a href="#cap-append">Direct batch append</a></td>
+<td class="patches">Local<br><a href="review.html#patch-c7ddb378c" title="Core: Commit fast appends through the v4 root writer"><code>c7ddb378c</code></a></td></tr>
+<tr id="cap-spill" data-kind="Local">
+<th scope="row">Roll data to leaves</th><td>Write target-sized leaves for large commits and leave small groups directly in the root. Both append strategies use this writer.</td>
+<td class="depends"><a href="#cap-leaf">Native leaf descriptors</a>, <a href="#cap-append">Direct batch append</a></td>
+<td class="patches">Local<br><a href="review.html#patch-384cb7738" title="Core: Spill v4 data files into native leaf manifests"><code>384cb7738</code></a></td></tr>
+<tr id="cap-merge" data-kind="Local">
+<th scope="row">Compact small leaves</th><td>Merge append may combine one target-sized group of eligible small leaves. Its manifest merging setting and minimum count control when it runs.</td>
+<td class="depends"><a href="#cap-spill">Roll data to leaves</a>, <a href="#cap-bitmap">Read leaf masks</a></td>
+<td class="patches">Local<br><a href="review.html#patch-5d4f4e879" title="Core: Compact small native leaves during v4 merge append"><code>5d4f4e879</code></a></td></tr>
+<tr id="cap-external" data-kind="Local">
+<th scope="row">Validate supplied leaves</th><td>Check externally supplied native append manifests for genuinely added entries and count their colocated row vectors across specs.</td>
+<td class="depends"><a href="#cap-leaf">Native leaf descriptors</a>, <a href="#cap-change">File replacements</a></td>
+<td class="patches">Local<br><a href="review.html#patch-98b18a5b7" title="Core: Validate external v4 append leaves and count colocated deletes"><code>98b18a5b7</code></a></td></tr>
+<tr id="cap-relocate" data-kind="Local">
+<th scope="row">Retry after relocation</th><td>Reject a retry when a change to the table location could change which external files were validated.</td>
+<td class="depends"><a href="#cap-external">Validate supplied leaves</a></td>
+<td class="patches">Local<br><a href="review.html#patch-2c5333a1b" title="Core: Bind external v4 manifest appends to their validated table location"><code>2c5333a1b</code></a></td></tr>
+<tr id="cap-roll-dv" data-kind="Local">
+<th scope="row">Roll modified entries</th><td>Write surviving and modified data entries into native leaves while preserving row IDs, vectors and tracking on terminal entries.</td>
+<td class="depends"><a href="#cap-change">File replacements</a>, <a href="#cap-spill">Roll data to leaves</a></td>
+<td class="patches">Local<br><a href="review.html#patch-1283e3454" title="Core: Roll live v4 deletion vector updates into native leaves"><code>1283e3454</code></a></td></tr>
+<tr id="cap-append-dv" data-kind="Local">
+<th scope="row">Append files with DVs</th><td>Preserve the existing vector and its byte range when a caller appends a DataFile that already carries a deletion vector.</td>
+<td class="depends"><a href="#cap-append">Direct batch append</a></td>
+<td class="patches">Local<br><a href="review.html#patch-87337a6b7" title="Core: Preserve colocated deletion vectors on data file appends"><code>87337a6b7</code></a></td></tr>
+<tr id="cap-import" data-kind="Local">
+<th scope="row">Spark file import</th><td>Use the append API to import source data files into a V4 target. Check duplicates against the live file inventory.</td>
+<td class="depends"><a href="#cap-append">Direct batch append</a></td>
+<td class="patches">Local<br><a href="review.html#patch-28cecc765" title="Core, Spark: Import files into v4 tables through the append API"><code>28cecc765</code></a></td></tr>
+<tr id="cap-snapshots" data-kind="Local">
+<th scope="row">Snapshots table</th><td>Expose the native root location in the snapshots metadata relation.</td>
+<td class="depends"><a href="#cap-catalog">Table metadata</a></td>
+<td class="patches">Local<br><a href="review.html#patch-a3a074775" title="Core: Expose the root manifest in the snapshots table"><code>a3a074775</code></a></td></tr>
+<tr id="cap-incremental" data-kind="Local">
+<th scope="row">Incremental appends</th><td>Select files added by append snapshots in the requested interval, including native roots.</td>
+<td class="depends"><a href="#cap-planner">Plan native files</a></td>
+<td class="patches">Local<br><a href="review.html#patch-fe4eb1533" title="Core: Plan incremental reads from v4 root manifests"><code>fe4eb1533</code></a></td></tr>
+<tr id="cap-stream" data-kind="Local">
+<th scope="row">Streaming source</th><td>Use the core planner for synchronous and asynchronous Spark microbatch reads and preserve the resume position.</td>
+<td class="depends"><a href="#cap-incremental">Incremental appends</a></td>
+<td class="patches">Local<br><a href="review.html#patch-a6a7478e6" title="Spark: Stream v4 snapshots through the core file planner"><code>a6a7478e6</code></a></td></tr>
+<tr id="cap-entries" data-kind="Local">
+<th scope="row">Enumerate entries</th><td>Traverse tracked data entries and their colocated row vectors. Retain historical status and distinguish cumulative file masks from this snapshot’s changes.</td>
+<td class="depends"><a href="#cap-records">Read manifest records</a></td>
+<td class="patches">Local<br><a href="review.html#patch-18967a27e" title="Core: Enumerate v4 content entries across metadata trees"><code>18967a27e</code></a></td></tr>
+<tr id="cap-files" data-kind="Local">
+<th scope="row">File and entry tables</th><td>Plan native scan tasks for files, data_files, delete_files and entries and their all_* history variants.</td>
+<td class="depends"><a href="#cap-entries">Enumerate entries</a></td>
+<td class="patches">Local<br><a href="review.html#patch-5834ef0f9" title="Core: Read v4 file and entry metadata tables"><code>5834ef0f9</code></a></td></tr>
+<tr id="cap-manifests" data-kind="Local">
+<th scope="row">Manifest tables</th><td>Expose the physical root and referenced leaves, partition-spec identity when available, and referencing snapshots in all_manifests.</td>
+<td class="depends"><a href="#cap-records">Read manifest records</a></td>
+<td class="patches">Local<br><a href="review.html#patch-92576fc88" title="Core: Expose root and leaf manifests in v4 metadata tables"><code>92576fc88</code></a></td></tr>
+<tr id="cap-partitions" data-kind="Local">
+<th scope="row">Partition inventory</th><td>Aggregate live descriptors by partition, including delete counts and the last contributing update. Powers the partitions relation.</td>
+<td class="depends"><a href="#cap-entries">Enumerate entries</a></td>
+<td class="patches">Local<br><a href="review.html#patch-b8318b100" title="Core: Aggregate partition metadata from native roots"><code>b8318b100</code></a></td></tr>
+<tr id="cap-positions" data-kind="Local">
+<th scope="row">Read row positions</th><td>Plan a delete-file scan task for a colocated Puffin range so Spark can expose individual deleted row positions.</td>
+<td class="depends"><a href="#cap-entries">Enumerate entries</a></td>
+<td class="patches">Local<br><a href="review.html#patch-93988b5eb" title="Core: Plan position deletes from native roots"><code>93988b5eb</code></a></td></tr>
+<tr id="cap-metrics" data-kind="Local">
+<th scope="row">Typed file metrics</th><td>Decode typed metrics for metadata queries, including metrics from evolved schemas.</td>
+<td class="depends"><a href="#cap-files">File and entry tables</a></td>
+<td class="patches">Local<br><a href="review.html#patch-5522de0ce" title="Core: Read typed metrics for v4 metadata tables"><code>5522de0ce</code></a></td></tr>
+<tr id="cap-meta-guard" data-kind="Local">
+<th scope="row">Metadata read checks</th><td>Preserve masks and modification lineage under schema changes. Reject unsupported data and manifest overlays when the entries must be interpreted.</td>
+<td class="depends"><a href="#cap-files">File and entry tables</a></td>
+<td class="patches">Local<br><a href="review.html#patch-1a259e81e" title="Core: Validate v4 content metadata across manifest and schema changes"><code>1a259e81e</code></a></td></tr>
+<tr id="cap-purge" data-kind="Local">
+<th scope="row">Drop and purge</th><td>Enumerate roots, leaves, column files and referenced content for whole-table purge when garbage collection is enabled.</td>
+<td class="depends"><a href="#cap-records">Read manifest records</a></td>
+<td class="patches">Local<br><a href="review.html#patch-d5dcede21" title="Core, Spark: Purge files referenced by v4 snapshots"><code>d5dcede21</code></a></td></tr>
+<tr id="cap-expire" data-kind="Local">
+<th scope="row">Expire in core</th><td>Commit snapshot removal and compare physical paths in expired and retained trees. Every retained reference can protect a shared file.</td>
+<td class="depends"><a href="#cap-records">Read manifest records</a></td>
+<td class="patches">Local<br><a href="review.html#patch-6b87295e3" title="Core: Expire snapshots with version 4 manifest trees"><code>6b87295e3</code></a></td></tr>
+<tr id="cap-expire-sql" data-kind="Local">
+<th scope="row">Spark expiration</th><td>Distribute physical-path comparison and return per-type deletion counts through expire_snapshots.</td>
+<td class="depends"><a href="#cap-expire">Expire in core</a></td>
+<td class="patches">Local<br><a href="review.html#patch-8e7f9cde6" title="Spark: Expire snapshots with version 4 root manifests"><code>8e7f9cde6</code></a></td></tr>
+<tr id="cap-orphan" data-kind="Local">
+<th scope="row">Orphan and reachable files</th><td>Reuse the Spark traversal when comparing a storage listing with retained objects or enumerating a dropped table’s reachable files.</td>
+<td class="depends"><a href="#cap-expire-sql">Spark expiration</a></td>
+<td class="patches">Local<br><a href="review.html#patch-09398e034" title="Spark: Protect native files during Spark cleanup"><code>09398e034</code></a></td></tr>
+<tr id="cap-retained-spec" data-kind="Local">
+<th scope="row">Keep terminal specs</th><td>During metadata cleanup keep specs needed to decode DELETED and REPLACED entries in a retained root or leaf.</td>
+<td class="depends"><a href="#cap-expire">Expire in core</a></td>
+<td class="patches">Local<br><a href="review.html#patch-94b6d5ebe" title="Core: Retain partition specs for terminal v4 entries during expiration"><code>94b6d5ebe</code></a></td></tr>
+<tr id="cap-flink" data-kind="Local">
+<th scope="row">Flink checkpoints</th><td>Stage checkpoint descriptors in a readable transport manifest before the coordinator invokes the table write. This is a Flink integration change.</td>
+<td class="depends">—</td>
+<td class="patches">Local<br><a href="review.html#patch-bd186bb05" title="Flink: Stage v4 checkpoint descriptors in a readable transport manifest"><code>bd186bb05</code></a></td></tr>
+<tr id="cap-sql-proof" data-kind="Verification">
+<th scope="row">SQL runtime scenarios</th><td>Run the initial nine SQL scenarios with the built runtime JAR, SQLite catalog and uv-managed Spark.</td>
+<td class="depends">—</td>
+<td class="patches">Verification<br><a href="review.html#patch-0024e452a" title="Spark: Exercise v4 SQL with the locally built runtime"><code>0024e452a</code></a></td></tr>
+<tr id="cap-native-proof" data-kind="Verification">
+<th scope="row">Native SQL scenarios</th><td>Extend the runtime harness with metadata-table, adaptive-append, expiration and shared-vector cases.</td>
+<td class="depends"><a href="#cap-sql-proof">SQL runtime scenarios</a></td>
+<td class="patches">Verification<br><a href="review.html#patch-0c4fd68b6" title="Spark: Exercise native manifests, metadata tables and retention end to end"><code>0c4fd68b6</code></a></td></tr>
+</tbody></table></div>
+<h3>Trace an operation in the code</h3>
+<p>The Spark catalog stages table creation and replacement. The batch writer chooses append or overwrite. The position-delta writer creates row deltas. Core chooses the snapshot scan and owns the native root changes. <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java">SparkCatalog</a> · <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java">SparkWrite</a> · <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java">SparkPositionDeltaWrite</a> · <a href="../../core/src/main/java/org/apache/iceberg/DataTableScan.java">DataTableScan</a> · <a href="../../core/src/main/java/org/apache/iceberg/RootManifestChanges.java">RootManifestChanges</a></p>
+</main>
+<footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · December 1, 2026</footer>
+</body>
+</html>
