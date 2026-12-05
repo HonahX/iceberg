@@ -590,7 +590,7 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
       Types.StructType tableStatsSchema = StatsUtil.statsWriteSchema(tableSchema, metricsConfig);
       Schema tableManifestSchema =
           TypeUtil.replaceFieldTypes(
-              TrackedFile.schema(unionPartitionType, tableStatsSchema),
+              TrackedFile.readSchema(unionPartitionType, tableStatsSchema),
               ImmutableMap.of(TrackedFile.TRACKING.fieldId(), TrackingStruct.BASE_TYPE));
 
       if (requestedProjection != null) {
