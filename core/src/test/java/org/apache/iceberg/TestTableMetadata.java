@@ -213,6 +213,7 @@ public class TestTableMetadata {
             ImmutableList.of(),
             ImmutableList.of(),
             TableMetadata.INITIAL_CONSTRAINT_ID,
+            null,
             ImmutableList.of());
 
     String asJson = TableMetadataParser.toJson(expected);
@@ -322,6 +323,7 @@ public class TestTableMetadata {
             ImmutableList.of(),
             ImmutableList.of(),
             TableMetadata.INITIAL_CONSTRAINT_ID,
+            null,
             ImmutableList.of());
 
     String asJson = toJsonWithoutSpecAndSchemaList(expected);
@@ -451,6 +453,7 @@ public class TestTableMetadata {
                     ImmutableList.of(),
                     ImmutableList.of(),
                     TableMetadata.INITIAL_CONSTRAINT_ID,
+                    null,
                     ImmutableList.of()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Current snapshot ID does not match main branch");
@@ -512,6 +515,7 @@ public class TestTableMetadata {
                     ImmutableList.of(),
                     ImmutableList.of(),
                     TableMetadata.INITIAL_CONSTRAINT_ID,
+                    null,
                     ImmutableList.of()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Current snapshot is not set, but main branch exists");
@@ -556,6 +560,7 @@ public class TestTableMetadata {
                     ImmutableList.of(),
                     ImmutableList.of(),
                     TableMetadata.INITIAL_CONSTRAINT_ID,
+                    null,
                     ImmutableList.of()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageEndingWith("does not exist in the existing snapshots list");
@@ -677,6 +682,7 @@ public class TestTableMetadata {
             ImmutableList.of(),
             ImmutableList.of(),
             TableMetadata.INITIAL_CONSTRAINT_ID,
+            null,
             ImmutableList.of());
 
     String asJson = TableMetadataParser.toJson(base);
@@ -772,6 +778,7 @@ public class TestTableMetadata {
             ImmutableList.of(),
             ImmutableList.of(),
             TableMetadata.INITIAL_CONSTRAINT_ID,
+            null,
             ImmutableList.of());
 
     previousMetadataLog.add(latestPreviousMetadata);
@@ -882,6 +889,7 @@ public class TestTableMetadata {
             ImmutableList.of(),
             ImmutableList.of(),
             TableMetadata.INITIAL_CONSTRAINT_ID,
+            null,
             ImmutableList.of());
 
     previousMetadataLog.add(latestPreviousMetadata);
@@ -996,6 +1004,7 @@ public class TestTableMetadata {
             ImmutableList.of(),
             ImmutableList.of(),
             TableMetadata.INITIAL_CONSTRAINT_ID,
+            null,
             ImmutableList.of());
 
     previousMetadataLog.add(latestPreviousMetadata);
@@ -1046,6 +1055,7 @@ public class TestTableMetadata {
                     ImmutableList.of(),
                     ImmutableList.of(),
                     TableMetadata.INITIAL_CONSTRAINT_ID,
+                    null,
                     ImmutableList.of()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("UUID is required in format v2");
@@ -1085,6 +1095,7 @@ public class TestTableMetadata {
                     ImmutableList.of(),
                     ImmutableList.of(),
                     TableMetadata.INITIAL_CONSTRAINT_ID,
+                    null,
                     ImmutableList.of()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
@@ -1135,6 +1146,7 @@ public class TestTableMetadata {
                 ImmutableList.of(),
                 ImmutableList.of(),
                 TableMetadata.INITIAL_CONSTRAINT_ID,
+                null,
                 ImmutableList.of()))
         .isNotNull();
 
@@ -1363,6 +1375,42 @@ public class TestTableMetadata {
         TableMetadata.buildFrom(metadata).setProperties(ImmutableMap.of("k", "v")).build();
     assertThat(updated.lastConstraintId()).isEqualTo(metadata.lastConstraintId());
     assertThat(updated.constraints()).isEqualTo(metadata.constraints());
+  }
+
+  @Test
+  void preservesUnrecognizedStatsFieldDefinitions() throws IOException {
+    ObjectNode node = (ObjectNode) JsonUtil.mapper().readTree(metadataJsonWithConstraints(4, 0));
+    node.putArray("stats-fields")
+        .addObject()
+        .put("field-id", 27)
+        .put("type", "future-type")
+        .put("data-type", "string")
+        .put("argument", "abc");
+    node.put("last-column-id", 27);
+    TableMetadata updated =
+        TableMetadata.buildFrom(TableMetadataParser.fromJson(node))
+            .setProperties(Map.of("owner", "example"))
+            .build();
+    assertThat(JsonUtil.mapper().readTree(TableMetadataParser.toJson(updated)).get("stats-fields"))
+        .isEqualTo(node.get("stats-fields"));
+  }
+
+  @Test
+  void rejectsRootRewritesThatWouldDropStatsOnlyFields() throws IOException {
+    TestTables.TestTable table =
+        TestTables.create(
+            temp.toFile(), "stats_only_rewrite", TEST_SCHEMA, PartitionSpec.unpartitioned(), 4);
+    table.newAppend().commit();
+    TableMetadata base = table.ops().current();
+    ObjectNode json = (ObjectNode) JsonUtil.mapper().readTree(TableMetadataParser.toJson(base));
+    json.putArray("stats-fields").addObject().put("field-id", 27).put("type", "future-type");
+    json.put("last-column-id", 27);
+    table.ops().commit(base, TableMetadataParser.fromJson(json));
+
+    assertThatThrownBy(() -> table.newAppend().commit())
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("stats-only fields");
+    assertThat(table.currentSnapshot().snapshotId()).isEqualTo(base.currentSnapshot().snapshotId());
   }
 
   @Test

@@ -113,6 +113,7 @@ public class TableMetadataParser {
   static final String PARTITION_STATISTICS = "partition-statistics";
   static final String ENCRYPTION_KEYS = "encryption-keys";
   static final String NEXT_ROW_ID = "next-row-id";
+  static final String STATS_FIELDS = "stats-fields";
   static final String LAST_CONSTRAINT_ID = "last-constraint-id";
   static final String CONSTRAINTS = "constraints";
   static final int MIN_NULL_CURRENT_SNAPSHOT_VERSION = 3;
@@ -241,6 +242,12 @@ public class TableMetadataParser {
         EncryptedKeyParser.toJson(key, generator);
       }
       generator.writeEndArray();
+    }
+
+    if (metadata.statsFieldsJson() != null) {
+      generator.writeFieldName(STATS_FIELDS);
+      JsonUtil.mapper()
+          .writeTree(generator, JsonUtil.mapper().readTree(metadata.statsFieldsJson()));
     }
 
     if (metadata.formatVersion() >= TableMetadata.MIN_FORMAT_VERSION_CONSTRAINTS) {
@@ -513,6 +520,9 @@ public class TableMetadataParser {
       keys = List.of();
     }
 
+    JsonNode statsFields = node.get(STATS_FIELDS);
+    Preconditions.checkArgument(
+        statsFields == null || statsFields.isArray(), "Invalid stats-fields: expected an array");
     Integer lastConstraintId = JsonUtil.getIntOrNull(LAST_CONSTRAINT_ID, node);
     if (lastConstraintId == null) {
       lastConstraintId = TableMetadata.INITIAL_CONSTRAINT_ID;
@@ -618,6 +628,7 @@ public class TableMetadataParser {
         keys,
         constraints,
         lastConstraintId,
+        statsFields != null && !statsFields.isEmpty() ? statsFields.toString() : null,
         ImmutableList.of() /* no changes from the file */);
   }
 
