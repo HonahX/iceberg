@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.expressions.Expression;
@@ -566,6 +567,27 @@ class TestFilePlanner {
     assertThat(metrics.totalDataManifests().value())
         .as("every data manifest is counted: the root plus all four leaf refs")
         .isEqualTo(5L);
+  }
+
+  @ParameterizedTest
+  @FieldSource("MANIFEST_FORMATS")
+  void rejectsLeafManifestWithColumnUpdates(FileFormat format) throws IOException {
+    TrackedFile leaf =
+        V4TestHelpers.manifestRefWithColumnFiles(
+            FileContent.DATA_MANIFEST,
+            "s3://bucket/table/leaf.parquet",
+            V4TestHelpers.manifestInfo(1, 0, 0, 0, 4),
+            List.of(
+                V4TestHelpers.columnFile(
+                    "s3://bucket/table/updates.parquet",
+                    Set.of(TrackedFile.DELETION_VECTOR.fieldId()),
+                    null)));
+    ManifestFile root = writeManifest(format, EMPTY_PARTITION, List.of(leaf));
+
+    FilePlanner planner = new FilePlanner(fileIO, root, TABLE_SCHEMA, UNPARTITIONED_SPECS);
+    assertThatThrownBy(planner::planFiles)
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageContaining(leaf.location());
   }
 
   @ParameterizedTest

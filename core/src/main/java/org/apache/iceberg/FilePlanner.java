@@ -144,6 +144,10 @@ class FilePlanner {
             rootDataFiles.add(TrackedFileAdapters.asDataFile(entry, specsById));
             break;
           case DATA_MANIFEST:
+            if (entry.columnFiles() != null && !entry.columnFiles().isEmpty()) {
+              throw new UnsupportedOperationException(
+                  "Cannot plan a manifest with column updates: " + entry.location());
+            }
             leafManifests.add(TrackedFileAdapters.asManifestFile(entry));
             break;
           case DELETE_MANIFEST:
