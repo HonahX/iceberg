@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.apache.iceberg.expressions.Evaluator;
 import org.apache.iceberg.expressions.Expression;
 import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.expressions.ManifestEvaluator;
@@ -266,14 +267,6 @@ public class PositionDeletesTable extends BaseMetadataTable {
 
       LoadingCache<Integer, String> specStringCache =
           partitionCacheOf(transformedSpecs, PartitionSpecParser::toJson);
-      LoadingCache<Integer, ManifestEvaluator> deletesTableEvalCache =
-          partitionCacheOf(
-              transformedSpecs,
-              spec -> ManifestEvaluator.forRowFilter(filter(), spec, isCaseSensitive()));
-      LoadingCache<Integer, ManifestEvaluator> baseTableEvalCache =
-          partitionCacheOf(
-              table().specs(), // evaluate base table filters on base table specs
-              spec -> ManifestEvaluator.forRowFilter(baseTableFilter, spec, isCaseSensitive()));
       LoadingCache<Integer, ResidualEvaluator> residualCache =
           partitionCacheOf(
               transformedSpecs,
@@ -284,6 +277,35 @@ public class PositionDeletesTable extends BaseMetadataTable {
                       // that we can use to evaluate on the position deletes table
                       shouldIgnoreResiduals() ? Expressions.alwaysTrue() : filter(),
                       isCaseSensitive()));
+
+      if (snapshot().rootManifestLocation() != null) {
+        LoadingCache<Integer, Evaluator> baseFilters =
+            partitionCacheOf(table().specs(), spec -> partitionFilter(spec, baseTableFilter));
+        LoadingCache<Integer, Evaluator> metadataFilters =
+            partitionCacheOf(transformedSpecs, spec -> partitionFilter(spec, filter()));
+        CloseableIterable<ContentFile<?>> files =
+            CloseableIterable.transform(
+                V4MetadataEntries.liveFiles(table(), snapshot()), V4MetadataEntries.Entry::file);
+        return CloseableIterable.transform(
+            CloseableIterable.filter(
+                files,
+                file ->
+                    file.content() == FileContent.POSITION_DELETES
+                        && baseFilters.get(file.specId()).eval(file.partition())
+                        && metadataFilters.get(file.specId()).eval(file.partition())),
+            file ->
+                positionDeleteTask(
+                    (DeleteFile) file, schemaString, specStringCache, residualCache));
+      }
+
+      LoadingCache<Integer, ManifestEvaluator> deletesTableEvalCache =
+          partitionCacheOf(
+              transformedSpecs,
+              spec -> ManifestEvaluator.forRowFilter(filter(), spec, isCaseSensitive()));
+      LoadingCache<Integer, ManifestEvaluator> baseTableEvalCache =
+          partitionCacheOf(
+              table().specs(), // evaluate base table filters on base table specs
+              spec -> ManifestEvaluator.forRowFilter(baseTableFilter, spec, isCaseSensitive()));
 
       // iterate through delete manifests
       List<ManifestFile> manifests = snapshot().deleteManifests(table().io());
@@ -358,17 +380,31 @@ public class PositionDeletesTable extends BaseMetadataTable {
           this.iterable =
               CloseableIterable.transform(
                   positionDeleteEntries,
-                  entry -> {
-                    int specId = entry.file().specId();
-                    return new BasePositionDeletesScanTask(
-                        entry.file().copy(context().returnColumnStats()),
-                        schemaString,
-                        specStringCache.get(specId),
-                        residualCache.get(specId));
-                  });
+                  entry ->
+                      positionDeleteTask(
+                          entry.file(), schemaString, specStringCache, residualCache));
           return iterable.iterator();
         }
       };
+    }
+
+    private PositionDeletesScanTask positionDeleteTask(
+        DeleteFile file,
+        String schemaString,
+        LoadingCache<Integer, String> specStringCache,
+        LoadingCache<Integer, ResidualEvaluator> residualCache) {
+      return new BasePositionDeletesScanTask(
+          file.copy(context().returnColumnStats()),
+          schemaString,
+          specStringCache.get(file.specId()),
+          residualCache.get(file.specId()));
+    }
+
+    private Evaluator partitionFilter(PartitionSpec spec, Expression filter) {
+      return new Evaluator(
+          spec.partitionType(),
+          Projections.inclusive(spec, isCaseSensitive()).project(filter),
+          isCaseSensitive());
     }
 
     private <T> LoadingCache<Integer, T> partitionCacheOf(
