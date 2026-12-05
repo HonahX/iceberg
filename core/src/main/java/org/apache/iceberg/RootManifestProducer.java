@@ -54,12 +54,17 @@ class RootManifestProducer {
   // commit metadata
   private final Set<String> manifestLocations = Sets.newHashSet();
   private long assignedRowIds = 0;
+  private boolean mergeSmallManifests = false;
 
   RootManifestProducer(TableOperations ops, long snapshotId, Set<String> createdLeaves) {
     this.createdLeaves = createdLeaves;
     this.ops = ops;
     this.io = ops.io();
     this.snapshotId = snapshotId;
+  }
+
+  void mergeSmallManifests() {
+    this.mergeSmallManifests = true;
   }
 
   void appendFile(DataFile dataFile) {
@@ -127,7 +132,7 @@ class RootManifestProducer {
         }
 
         if (root != null) {
-          writeExisting(writer, data, root, changes);
+          writeExisting(base, writer, data, root, changes);
         }
 
         if (changes != null) {
@@ -151,6 +156,7 @@ class RootManifestProducer {
   }
 
   private void writeExisting(
+      TableMetadata base,
       V4ManifestWriter writer,
       RollingV4ManifestWriter data,
       RootMetadata root,
@@ -164,7 +170,28 @@ class RootManifestProducer {
       }
     }
 
+    Set<String> toMerge =
+        changes == null && mergeSmallManifests
+            ? manifestsToMerge(base, root.dataManifests())
+            : ImmutableSet.of();
     for (TrackedFile manifest : root.dataManifests()) {
+      if (toMerge.contains(manifest.location())) {
+        try (V4ManifestReader reader =
+            V4ManifestReader.builder(
+                    TrackedFileAdapters.asManifestFile(manifest),
+                    io,
+                    base.schema(),
+                    base.specsById())
+                .tableLocation(base.location())
+                .metricsConfig(MetricsConfig.forTable(base))
+                .build()) {
+          for (TrackedFile file : reader) {
+            data.writer().existing(file);
+          }
+        }
+        continue;
+      }
+
       if (changes == null) {
         writer.existing(manifest);
       } else {
@@ -181,6 +208,37 @@ class RootManifestProducer {
       }
       manifestLocations.add(manifest.location());
     }
+  }
+
+  private static Set<String> manifestsToMerge(TableMetadata base, List<TrackedFile> manifests) {
+    if (!base.propertyAsBoolean(
+        TableProperties.MANIFEST_MERGE_ENABLED, TableProperties.MANIFEST_MERGE_ENABLED_DEFAULT)) {
+      return ImmutableSet.of();
+    }
+
+    int minCount =
+        base.propertyAsInt(
+            TableProperties.MANIFEST_MIN_MERGE_COUNT,
+            TableProperties.MANIFEST_MIN_MERGE_COUNT_DEFAULT);
+    if (manifests.size() < minCount) {
+      return ImmutableSet.of();
+    }
+
+    // Limit the read amplification of one append to one target-sized group of native leaves.
+    long budget =
+        base.propertyAsLong(
+            TableProperties.MANIFEST_TARGET_SIZE_BYTES,
+            TableProperties.MANIFEST_TARGET_SIZE_BYTES_DEFAULT);
+    Set<String> selected = Sets.newHashSet();
+    for (TrackedFile file : manifests) {
+      if (file.manifestInfo().formatVersion() == 4
+          && (file.columnFiles() == null || file.columnFiles().isEmpty())
+          && file.fileSizeInBytes() <= budget) {
+        selected.add(file.location());
+        budget -= file.fileSizeInBytes();
+      }
+    }
+    return selected.size() >= minCount ? selected : ImmutableSet.of();
   }
 
   long assignedRowIds() {

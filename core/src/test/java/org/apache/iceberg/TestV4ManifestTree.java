@@ -24,10 +24,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.deletes.BaseDVFileWriter;
+import org.apache.iceberg.deletes.DVFileWriter;
+import org.apache.iceberg.encryption.EncryptionUtil;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.io.OutputFileFactory;
+import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Maps;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.AfterEach;
@@ -121,6 +127,120 @@ class TestV4ManifestTree {
             leaf -> assertThat(table.io().newInputFile(leaf.location()).exists()).isFalse());
     assertThat(leaves(table.currentSnapshot()))
         .allSatisfy(leaf -> assertThat(table.io().newInputFile(leaf.location()).exists()).isTrue());
+  }
+
+  @Test
+  void compactsOnlyLiveEntriesAndPreservesTheirVectors() throws IOException {
+    DataFile replaced = file("replaced");
+    DataFile removed = file("removed");
+    DataFile survivor = file("survivor");
+    DataFile withVector = file("with-vector");
+    DeleteFile originalDV = writeDV(withVector);
+    ManifestFile first = leaf(null, replaced, removed, survivor);
+    ManifestFile second = leaf(originalDV, withVector);
+    table.newFastAppend().appendManifest(first).appendManifest(second).commit();
+    Snapshot original = table.currentSnapshot();
+
+    DeleteFile replacementDV = writeDV(replaced);
+    table.newRowDelta().addDeletes(replacementDV).commit();
+    TrackedFile replacedLeaf = leafReference(first);
+    assertThat(replacedLeaf.tracking().status()).isEqualTo(EntryStatus.MODIFIED);
+    assertThat(replacedLeaf.tracking().replacedPositions()).isNotNull();
+    assertThat(replacedLeaf.manifestInfo().manifestDeletionVector().cardinality()).isOne();
+
+    table.newDelete().deleteFile(removed).commit();
+    TrackedFile deletedLeaf = leafReference(first);
+    assertThat(deletedLeaf.tracking().deletedPositions()).isNotNull();
+    assertThat(deletedLeaf.tracking().replacedPositions()).isNull();
+    assertThat(deletedLeaf.manifestInfo().manifestDeletionVector().cardinality()).isEqualTo(2);
+
+    table
+        .updateProperties()
+        .set(TableProperties.MANIFEST_TARGET_SIZE_BYTES, "8388608")
+        .set(TableProperties.MANIFEST_MIN_MERGE_COUNT, "2")
+        .commit();
+    table.newFastAppend().appendFile(file("fast")).commit();
+    TrackedFile carried = leafReference(first);
+    assertThat(carried.tracking().status()).isEqualTo(EntryStatus.EXISTING);
+    assertThat(carried.tracking().deletedPositions()).isNull();
+    assertThat(carried.manifestInfo().manifestDeletionVector().cardinality()).isEqualTo(2);
+    Map<String, DataFile> before = files(table.newScan());
+    assertThat(before.get(withVector.location()).deletionVector().location())
+        .isEqualTo(originalDV.location());
+    assertThat(before.get(replaced.location()).deletionVector().location())
+        .isEqualTo(replacementDV.location());
+
+    table.updateProperties().set(TableProperties.MANIFEST_MERGE_ENABLED, "false").commit();
+    table.newAppend().appendFile(file("disabled")).commit();
+    assertThat(leaves(table.currentSnapshot())).hasSize(2);
+
+    table.updateProperties().set(TableProperties.MANIFEST_MERGE_ENABLED, "true").commit();
+    long parent = table.currentSnapshot().snapshotId();
+    DataFile appended = file("new");
+    table.newAppend().appendFile(appended).commit();
+    assertThat(leaves(table.currentSnapshot())).isEmpty();
+    assertThat(table.currentSnapshot().addedRows()).isEqualTo(appended.recordCount());
+    Map<String, DataFile> current = files(table.newScan());
+    assertThat(current).doesNotContainKey(removed.location());
+    assertThat(current.get(withVector.location()).deletionVector().location())
+        .isEqualTo(originalDV.location());
+    assertThat(current.get(replaced.location()).deletionVector().location())
+        .isEqualTo(replacementDV.location());
+    for (DataFile previous : before.values()) {
+      assertThat(current.get(previous.location()).firstRowId()).isEqualTo(previous.firstRowId());
+      assertThat(current.get(previous.location()).fileSequenceNumber())
+          .isEqualTo(previous.fileSequenceNumber());
+    }
+    assertThat(files(table.newIncrementalAppendScan().fromSnapshotExclusive(parent)))
+        .containsOnlyKeys(appended.location());
+    assertThat(files(table.newScan().useSnapshot(original.snapshotId())))
+        .containsKeys(removed.location(), replaced.location());
+    assertThat(table.io().newInputFile(first.path()).exists()).isTrue();
+  }
+
+  private TrackedFile leafReference(ManifestFile manifest) throws IOException {
+    return Iterables.getOnlyElement(
+        leaves(table.currentSnapshot()).stream()
+            .filter(file -> file.location().equals(manifest.path()))
+            .toList());
+  }
+
+  private ManifestFile leaf(DeleteFile dv, DataFile... files) throws IOException {
+    TableOperations ops = ((HasTableOperations) table).operations();
+    String location = ops.metadataFileLocation("external-" + UUID.randomUUID() + ".parquet");
+    V4ManifestWriter writer =
+        V4ManifestWriter.createLeaf(
+            EncryptionUtil.plainAsEncryptedOutput(table.io().newOutputFile(location)),
+                table.specs(),
+            StatsUtil.statsWriteSchema(table.schema(), MetricsConfig.forTable(table)), Map.of(),
+            table.schema().schemaId(), null);
+    try (writer) {
+      for (DataFile file : files) {
+        TrackedFile entry = TrackedFileAdapters.asTrackedFile(file, table.schema());
+        if (dv != null && file.location().equals(dv.referencedDataFile())) {
+          DeletionVector vector =
+              DeletionVectorStruct.builder()
+                  .location(dv.location())
+                  .offset(dv.contentOffset())
+                  .sizeInBytes(dv.contentSizeInBytes())
+                  .cardinality(dv.recordCount())
+                  .build();
+          entry = Delegates.withDataDV(entry, vector);
+        }
+        writer.append(entry);
+      }
+    }
+    return TrackedFileAdapters.asManifestFile(writer.toTrackedManifest(location));
+  }
+
+  private DeleteFile writeDV(DataFile file) throws IOException {
+    OutputFileFactory outputs =
+        OutputFileFactory.builderFor(table, 0, 0).format(FileFormat.PUFFIN).build();
+    DVFileWriter writer = new BaseDVFileWriter(outputs, ignored -> null);
+    try (writer) {
+      writer.delete(file.location(), 0, table.specs().get(file.specId()), file.partition());
+    }
+    return Iterables.getOnlyElement(writer.result().deleteFiles());
   }
 
   private List<TrackedFile> leaves(Snapshot snapshot) throws IOException {
