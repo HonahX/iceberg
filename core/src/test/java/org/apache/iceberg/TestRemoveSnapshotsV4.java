@@ -26,11 +26,13 @@ import java.util.List;
 import java.util.Set;
 import org.apache.iceberg.exceptions.NotFoundException;
 import org.apache.iceberg.exceptions.ValidationException;
+import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TestRemoveSnapshotsV4 extends AdaptiveMetadataTestBase {
   @AfterEach
@@ -171,6 +173,57 @@ class TestRemoveSnapshotsV4 extends AdaptiveMetadataTestBase {
         .cleanExpiredMetadata(true)
         .commit();
     assertThat(table.specs().keySet()).containsExactlyInAnyOrder(originalSpec, currentSpec);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void preservesPartitionSpecsOfRetainedTerminalEntries(boolean mixedLeaf) throws IOException {
+    Table table = create("terminal-spec", SCHEMA, SPEC, 4);
+    table.updateSpec().addField("id").commit();
+    DataFile current =
+        DataFiles.builder(table.spec())
+            .withPath(table.location() + "/data/current.parquet")
+            .withPartition(TestHelpers.Row.of(2, 123))
+            .withFileSizeInBytes(10)
+            .withRecordCount(1)
+            .build();
+    AppendFiles append = table.newFastAppend();
+    if (mixedLeaf) {
+      ManifestFile leaf =
+          writeLeafManifest(
+              table,
+              table.io().newOutputFile(table.location() + "/metadata/mixed.parquet"),
+              FILE_A,
+              current);
+      append.appendManifest(leaf);
+    } else {
+      append.appendFile(FILE_A).appendFile(current);
+    }
+    append.commit();
+    Snapshot first = table.currentSnapshot();
+    table.newDelete().deleteFile(FILE_A).commit();
+    table
+        .expireSnapshots()
+        .expireSnapshotId(first.snapshotId())
+        .cleanExpiredMetadata(true)
+        .commit();
+
+    Table entries =
+        MetadataTableUtils.createMetadataTableInstance(table, MetadataTableType.ENTRIES);
+    Set<Integer> retired = Sets.newHashSet();
+    try (CloseableIterable<FileScanTask> tasks =
+        entries.newScan().select("status", "data_file.spec_id").planFiles()) {
+      for (FileScanTask task : tasks) {
+        try (CloseableIterable<StructLike> rows = task.asDataTask().rows()) {
+          for (StructLike row : rows) {
+            if (row.get(0, Integer.class) == EntryStatus.DELETED.id()) {
+              retired.add(row.get(1, StructLike.class).get(0, Integer.class));
+            }
+          }
+        }
+      }
+    }
+    assertThat(retired).containsExactly(FILE_A.specId());
   }
 
   @Test
