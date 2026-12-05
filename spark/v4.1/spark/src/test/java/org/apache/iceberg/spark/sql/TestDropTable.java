@@ -27,10 +27,12 @@ import java.util.stream.Collectors;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.iceberg.MetadataTableType;
+import org.apache.iceberg.Table;
 import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
 import org.apache.iceberg.relocated.com.google.common.collect.Streams;
 import org.apache.iceberg.spark.CatalogTestBase;
+import org.apache.iceberg.util.LocationUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -98,6 +100,25 @@ public class TestDropTable extends CatalogTestBase {
     sql("DROP TABLE %s PURGE", tableName);
     assertThat(validationCatalog.tableExists(tableIdent)).as("Table should not exist").isFalse();
     assertThat(checkFilesExist(manifestAndFiles, false)).as("All files should be deleted").isTrue();
+  }
+
+  @Test
+  void purgeMixedVersionSnapshots() throws IOException {
+    List<String> referenced = manifestsAndFiles();
+    sql("ALTER TABLE %s SET TBLPROPERTIES ('format-version' = '4')", tableName);
+    sql("INSERT INTO %s VALUES (2, 'after')", tableName);
+
+    Table table = validationCatalog.loadTable(tableIdent);
+    referenced.add(
+        LocationUtil.resolveLocation(
+            table.location(), table.currentSnapshot().rootManifestLocation()));
+    sql("SELECT DISTINCT _file FROM %s", tableName).forEach(row -> referenced.add((String) row[0]));
+    assertThat(checkFilesExist(referenced, true)).isTrue();
+
+    sql("DROP TABLE %s PURGE", tableName);
+
+    assertThat(validationCatalog.tableExists(tableIdent)).isFalse();
+    assertThat(checkFilesExist(referenced, false)).isTrue();
   }
 
   @Test
