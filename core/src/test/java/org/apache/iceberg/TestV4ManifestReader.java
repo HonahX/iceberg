@@ -2131,7 +2131,7 @@ class TestV4ManifestReader {
             new TrackingStruct(
                 EntryStatus.ADDED, SNAPSHOT_ID, null, null, null, null, null, null, null),
             FileContent.DATA_MANIFEST,
-            "s3://bucket/table/data-manifest.parquet");
+            "metadata/data-manifest.parquet");
     TrackedFile deletedDeleteManifest =
         V4TestHelpers.manifestRefWithTracking(
             new TrackingStruct(
@@ -2157,9 +2157,12 @@ class TestV4ManifestReader {
                 deleteManifest));
     when(manifest.firstRowId()).thenReturn(1_000L);
 
-    List<String> locations = V4ManifestReader.readManifestLocations(manifest, IO);
+    List<String> locations =
+        V4ManifestReader.readManifestLocations(manifest, "s3://bucket/table", IO);
 
-    assertThat(locations).containsExactly(dataManifest.location(), deleteManifest.location());
+    assertThat(locations)
+        .containsExactly(
+            "s3://bucket/table/metadata/data-manifest.parquet", deleteManifest.location());
   }
 
   private static TrackedFile unpartitionedFileWithoutStats(String location) {

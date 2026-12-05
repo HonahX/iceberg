@@ -66,12 +66,14 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
    * Reads leaf manifest locations from a root manifest file.
    *
    * @param root a root {@link ManifestFile}
+   * @param tableLocation the table's base location
    * @param io a {@link FileIO}
    * @return a list of manifest locations tracked by the root manifest
    */
-  static List<String> readManifestLocations(ManifestFile root, FileIO io) {
+  static List<String> readManifestLocations(ManifestFile root, String tableLocation, FileIO io) {
     try (V4ManifestReader reader =
         builder(root, io, new Schema(), ImmutableMap.of())
+            .tableLocation(tableLocation)
             .metricsConfig(MetricsConfig.getDefault())
             .select(TrackedFile.CONTENT_TYPE.name(), TrackedFile.LOCATION.name())
             .build()) {
