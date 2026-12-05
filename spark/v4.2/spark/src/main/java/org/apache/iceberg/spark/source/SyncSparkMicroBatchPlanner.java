@@ -19,10 +19,10 @@
 package org.apache.iceberg.spark.source;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Locale;
 import org.apache.iceberg.FileScanTask;
-import org.apache.iceberg.ManifestFile;
 import org.apache.iceberg.MicroBatches;
 import org.apache.iceberg.MicroBatches.MicroBatch;
 import org.apache.iceberg.Snapshot;
@@ -95,9 +95,8 @@ class SyncSparkMicroBatchPlanner extends BaseSparkMicroBatchPlanner {
       }
 
       MicroBatch latestMicroBatch =
-          MicroBatches.from(currentSnapshot, table().io())
+          MicroBatches.from(table(), currentSnapshot)
               .caseSensitive(caseSensitive)
-              .specsById(table().specs())
               .generate(
                   currentOffset.position(),
                   endFileIndex,
@@ -138,14 +137,14 @@ class SyncSparkMicroBatchPlanner extends BaseSparkMicroBatchPlanner {
             ? lastOffsetForTriggerAvailableNow.snapshotId()
             : table().currentSnapshot().snapshotId();
 
-    int startPosOfSnapOffset = (int) startingOffset.position();
+    long startPosOfSnapOffset = startingOffset.position();
 
     boolean scanAllFiles = startingOffset.shouldScanAllFiles();
 
     boolean shouldContinueReading = true;
     int curFilesAdded = 0;
     long curRecordCount = 0;
-    int curPos = 0;
+    long curPos = 0L;
 
     // Extract limits once to avoid repeated calls in tight loop
     UnpackedLimits unpackedLimits = new UnpackedLimits(limit);
@@ -154,22 +153,13 @@ class SyncSparkMicroBatchPlanner extends BaseSparkMicroBatchPlanner {
 
     // Note : we produce nextOffset with pos as non-inclusive
     while (shouldContinueReading) {
-      // generate manifest index for the curSnapshot
-      List<Pair<ManifestFile, Integer>> indexedManifests =
-          MicroBatches.skippedManifestIndexesFromSnapshot(
-              table().io(), curSnapshot, startPosOfSnapOffset, scanAllFiles);
-      // this is under assumption we will be able to add at-least 1 file in the new offset
-      for (int idx = 0; idx < indexedManifests.size() && shouldContinueReading; idx++) {
-        // be rest assured curPos >= startFileIndex
-        curPos = indexedManifests.get(idx).second();
-        try (CloseableIterable<FileScanTask> taskIterable =
-                MicroBatches.openManifestFile(
-                    table().io(),
-                    table().specs(),
-                    caseSensitive,
-                    curSnapshot,
-                    indexedManifests.get(idx).first(),
-                    scanAllFiles);
+      Iterable<Pair<Long, CloseableIterable<FileScanTask>>> fileGroups =
+          MicroBatches.from(table(), curSnapshot)
+              .caseSensitive(caseSensitive)
+              .planFileGroups(startPosOfSnapOffset, scanAllFiles);
+      for (Pair<Long, CloseableIterable<FileScanTask>> group : fileGroups) {
+        curPos = group.first();
+        try (CloseableIterable<FileScanTask> taskIterable = group.second();
             CloseableIterator<FileScanTask> taskIter = taskIterable.iterator()) {
           while (taskIter.hasNext()) {
             FileScanTask task = taskIter.next();
@@ -189,9 +179,10 @@ class SyncSparkMicroBatchPlanner extends BaseSparkMicroBatchPlanner {
                 // read in the current snapshot.
                 if (curFilesAdded == 1 && curRecordCount > maxRows) {
                   LOG.warn(
-                      "File {} contains {} records, exceeding maxRecordsPerMicroBatch limit of {}. "
-                          + "This file will be processed entirely to guarantee forward progress. "
-                          + "Consider increasing the limit or writing smaller files to avoid unexpected memory usage.",
+                      "File {} contains {} records, exceeding maxRecordsPerMicroBatch limit of {}."
+                          + " This file will be processed entirely to guarantee forward progress."
+                          + " Consider increasing the limit or writing smaller files to avoid"
+                          + " unexpected memory usage.",
                       task.file().location(),
                       task.file().recordCount(),
                       maxRows);
@@ -204,7 +195,11 @@ class SyncSparkMicroBatchPlanner extends BaseSparkMicroBatchPlanner {
             ++curPos;
           }
         } catch (IOException ioe) {
-          LOG.warn("Failed to close task iterable", ioe);
+          throw new UncheckedIOException("Failed to close micro-batch tasks", ioe);
+        }
+
+        if (!shouldContinueReading) {
+          break;
         }
       }
       // if the currentSnapShot was also the latestSnapshot then break
@@ -221,7 +216,7 @@ class SyncSparkMicroBatchPlanner extends BaseSparkMicroBatchPlanner {
         }
         // we found the next available snapshot, continue from there.
         curSnapshot = nextValid;
-        startPosOfSnapOffset = -1;
+        startPosOfSnapOffset = 0L;
         // if anyhow we are moving to next snapshot we should only scan addedFiles
         scanAllFiles = false;
       }

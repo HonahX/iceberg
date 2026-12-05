@@ -18,12 +18,9 @@
  */
 package org.apache.iceberg.spark.source;
 
+import org.apache.iceberg.MicroBatches;
 import org.apache.iceberg.Snapshot;
-import org.apache.iceberg.SnapshotChanges;
-import org.apache.iceberg.SnapshotSummary;
 import org.apache.iceberg.Table;
-import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
-import org.apache.iceberg.util.PropertyUtil;
 import org.apache.iceberg.util.SnapshotUtil;
 
 class MicroBatchUtils {
@@ -59,11 +56,6 @@ class MicroBatchUtils {
   }
 
   static long addedFilesCount(Table table, Snapshot snapshot) {
-    long addedFilesCount =
-        PropertyUtil.propertyAsLong(snapshot.summary(), SnapshotSummary.ADDED_FILES_PROP, -1);
-    return addedFilesCount == -1
-        ? Iterables.size(
-            SnapshotChanges.builderFor(table).snapshot(snapshot).build().addedDataFiles())
-        : addedFilesCount;
+    return MicroBatches.from(table, snapshot).addedFilesCount();
   }
 }
