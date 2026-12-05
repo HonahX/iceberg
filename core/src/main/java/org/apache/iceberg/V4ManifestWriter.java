@@ -88,6 +88,7 @@ abstract class V4ManifestWriter implements Closeable {
 
   private boolean closed = false;
   private int recordCount = 0;
+  private Integer commonSpecId = null;
   private int addedFiles = 0;
   private int existingFiles = 0;
   private int deletedFiles = 0;
@@ -271,6 +272,12 @@ abstract class V4ManifestWriter implements Closeable {
   private void write(TrackedFile file, Tracking tracking) {
     writer.add(prepare(file, tracking));
 
+    if (recordCount == 0) {
+      this.commonSpecId = file.specId();
+    } else if (commonSpecId != null && !commonSpecId.equals(file.specId())) {
+      this.commonSpecId = null;
+    }
+
     this.recordCount += 1;
     updateManifestInfo(file, tracking);
   }
@@ -343,7 +350,7 @@ abstract class V4ManifestWriter implements Closeable {
         FileFormat.PARQUET,
         recordCount,
         writer.length(),
-        null, // TODO: track spec ID
+        commonSpecId,
         null, // manifests do not have a partition
         null, // TODO: aggregate content stats
         false, // stats are not tight for manifests
