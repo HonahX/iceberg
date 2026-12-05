@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.apache.iceberg.exceptions.RuntimeIOException;
@@ -49,6 +50,7 @@ import org.apache.iceberg.util.ManifestFileUtil;
 import org.apache.iceberg.util.Pair;
 import org.apache.iceberg.util.PartitionSet;
 import org.apache.iceberg.util.StructLikeMap;
+import org.apache.iceberg.util.StructLikeUtil;
 import org.apache.iceberg.util.Tasks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -202,6 +204,37 @@ abstract class ManifestFilterManager<F extends ContentFile<F>> {
         || !dropPartitions.isEmpty();
   }
 
+  @SuppressWarnings("CollectionUndefinedEquality")
+  Predicate<F> fileFilter(Schema schema, Map<Integer, PartitionSpec> specs) {
+    Map<Integer, PartitionAndMetricsEvaluator> evaluators = Maps.newHashMap();
+    return file -> {
+      boolean matches =
+          deletePaths.contains(file.location())
+              || deleteFiles.contains(file)
+              || dropPartitions.contains(file.specId(), file.partition());
+      if (!matches && deleteExpression != Expressions.alwaysFalse()) {
+        PartitionAndMetricsEvaluator evaluator =
+            evaluators.computeIfAbsent(
+                file.specId(),
+                id -> new PartitionAndMetricsEvaluator(schema, specs.get(id), deleteExpression));
+        if (evaluator.rowsMightMatch(file)) {
+          matches = evaluator.rowsMustMatch(file);
+          ValidationException.check(
+              matches || file.content() != FileContent.DATA,
+              "Cannot delete file where some, but not all, rows match filter %s: %s",
+              deleteExpression,
+              file.location());
+        }
+      }
+
+      if (matches && failAnyDelete) {
+        throw new DeleteException(specs.get(file.specId()).partitionToPath(file.partition()));
+      }
+
+      return matches;
+    };
+  }
+
   /**
    * Filter deleted files out of a list of manifests.
    *
@@ -280,7 +313,13 @@ abstract class ManifestFilterManager<F extends ContentFile<F>> {
   @SuppressWarnings("CollectionUndefinedEquality")
   private void validateRequiredDeletes(ManifestFile... manifests) {
     if (failMissingDeletePaths) {
-      Set<F> deletedFiles = deletedFiles(manifests);
+      validateRequiredDeletes(deletedFiles(manifests));
+    }
+  }
+
+  @SuppressWarnings("CollectionUndefinedEquality")
+  void validateRequiredDeletes(Set<F> deletedFiles) {
+    if (failMissingDeletePaths) {
       ValidationException.check(
           deletedFiles.containsAll(deleteFiles),
           "Missing required files to delete: %s",
@@ -614,7 +653,7 @@ abstract class ManifestFilterManager<F extends ContentFile<F>> {
       // in other words, ResidualEvaluator returns a part of the expression that needs to be
       // evaluated
       // for rows in the given partition using metrics
-      PartitionData partition = (PartitionData) file.partition();
+      StructLike partition = file.partition();
       if (!metricsEvaluators.containsKey(partition)) {
         Expression residual = residualEvaluator.residualFor(partition);
         InclusiveMetricsEvaluator inclusive =
@@ -623,7 +662,8 @@ abstract class ManifestFilterManager<F extends ContentFile<F>> {
             new StrictMetricsEvaluator(tableSchema, residual, caseSensitive);
 
         metricsEvaluators.put(
-            partition.copy(), // The partition may be a re-used container so a copy is required
+            StructLikeUtil.copy(
+                partition), // The partition may be a re-used container so a copy is required
             Pair.of(inclusive, strict));
       }
       return metricsEvaluators.get(partition);

@@ -45,39 +45,31 @@ public class TestAppend extends AdaptiveMetadataTestBase {
     OutputFile output =
         io.newOutputFile("memory:/warehouse/table/metadata/append-manifest.parquet");
     ManifestFile manifest = writeLeafManifest(defaultTable, output, FILE_A, FILE_B);
-    AppendFiles append = defaultTable.newAppend().appendManifest(manifest);
-    assertThatThrownBy(append::commit)
-        .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("Cannot append manifest files in v4");
+    defaultTable.newAppend().appendManifest(manifest).commit();
+    validateBranchFiles(defaultTable, SnapshotRef.MAIN_BRANCH, FILE_A, FILE_B);
+    assertThat(defaultTable.currentSnapshot().addedRows())
+        .isEqualTo(FILE_A.recordCount() + FILE_B.recordCount());
   }
 
   @Test
-  public void removeDataFile() {
-    defaultTable.newAppend().appendFile(FILE_A).appendFile(FILE_B).commit();
-    MergingSnapshotProducer<?> producer = (MergeAppend) defaultTable.newAppend();
-    producer.delete(FILE_A);
-    assertThatThrownBy(producer::commit)
-        .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("Cannot remove data files in v4");
-  }
-
-  @Test
-  public void addDeleteFile() {
-    defaultTable.newAppend().appendFile(FILE_A).appendFile(FILE_B).commit();
-    MergingSnapshotProducer<?> producer = (MergeAppend) defaultTable.newAppend();
-    producer.add(FILE_A_DV);
-    assertThatThrownBy(producer::commit)
-        .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("Cannot add new delete files in v4");
-  }
-
-  @Test
-  public void removeDeleteFile() {
-    MergingSnapshotProducer<?> producer = (MergeAppend) defaultTable.newAppend();
-    producer.delete(FILE_A_EQ_DELETES);
-    assertThatThrownBy(producer::commit)
-        .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("Cannot remove delete files in v4");
+  void deletesFromV4Leaf() throws IOException {
+    ManifestFile manifest =
+        writeLeafManifest(
+            defaultTable,
+            io.newOutputFile("memory:/warehouse/table/metadata/leaf.parquet"),
+            FILE_A,
+            FILE_B);
+    defaultTable.newAppend().appendManifest(manifest).commit();
+    defaultTable.newDelete().deleteFile(FILE_A).commit();
+    validateBranchFiles(defaultTable, SnapshotRef.MAIN_BRANCH, FILE_B);
+    assertThat(readRoot(defaultTable, defaultTable.currentSnapshot()))
+        .singleElement()
+        .satisfies(
+            leaf -> {
+              assertThat(leaf.location()).isEqualTo(manifest.path());
+              assertThat(leaf.tracking().status()).isEqualTo(EntryStatus.MODIFIED);
+              assertThat(leaf.manifestInfo().manifestDeletionVector().isSet(0)).isTrue();
+            });
   }
 
   @ParameterizedTest

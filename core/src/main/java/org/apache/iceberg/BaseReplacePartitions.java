@@ -110,6 +110,21 @@ public class BaseReplacePartitions extends MergingSnapshotProducer<ReplacePartit
   }
 
   @Override
+  protected NewSnapshotMetadata writeRootManifest(
+      TableMetadata base, Snapshot parent, long sequenceNumber) {
+    if (dataSpec().isUnpartitioned()) {
+      deleteByRowFilter(Expressions.alwaysTrue());
+    }
+
+    try {
+      return super.writeRootManifest(base, parent, sequenceNumber);
+    } catch (ManifestFilterManager.DeleteException e) {
+      throw new ValidationException(
+          "Cannot commit file that conflicts with existing partition: %s", e.partition());
+    }
+  }
+
+  @Override
   public List<ManifestFile> apply(TableMetadata base, Snapshot snapshot) {
     if (dataSpec().isUnpartitioned()) {
       // replace all data in an unpartitioned table

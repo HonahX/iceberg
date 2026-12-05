@@ -1,0 +1,308 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+package org.apache.iceberg;
+
+import static org.apache.iceberg.types.Types.NestedField.required;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.deletes.BaseDVFileWriter;
+import org.apache.iceberg.deletes.DVFileWriter;
+import org.apache.iceberg.exceptions.ValidationException;
+import org.apache.iceberg.expressions.Expressions;
+import org.apache.iceberg.inmemory.InMemoryCatalog;
+import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.io.OutputFileFactory;
+import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
+import org.apache.iceberg.relocated.com.google.common.collect.Lists;
+import org.apache.iceberg.types.Types;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class TestV4FileChanges {
+  private static final Schema SCHEMA =
+      new Schema(
+          required(1, "id", Types.IntegerType.get()), required(2, "value", Types.StringType.get()));
+  private static final PartitionSpec SPEC = PartitionSpec.builderFor(SCHEMA).identity("id").build();
+  private static final TableIdentifier TABLE = TableIdentifier.of("db", "table");
+  private static final DataFile A = dataFile("a", 1);
+  private static final DataFile B = dataFile("b", 2);
+  private static final DataFile C = dataFile("c", 1);
+  private final InMemoryCatalog catalog = new InMemoryCatalog();
+
+  @BeforeEach
+  void createNamespace() {
+    catalog.initialize("local", Map.of());
+    catalog.createNamespace(Namespace.of("db"));
+  }
+
+  @Test
+  void recordsRootSizeAfterUpgrade() {
+    Table table = createTable(3);
+    table.newAppend().appendFile(A).commit();
+    long oldId = table.currentSnapshot().snapshotId();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newAppend().appendFile(B).commit();
+
+    Table reloaded = catalog.loadTable(TABLE);
+    Snapshot snapshot = reloaded.currentSnapshot();
+    long size = reloaded.io().newInputFile(snapshot.rootManifestLocation()).getLength();
+    assertThat(snapshot.rootSizeInBytes()).isEqualTo(size);
+    assertThat(SnapshotParser.toJson(snapshot, false)).contains("\"root-size-in-bytes\":" + size);
+    assertThat(reloaded.snapshot(oldId).rootSizeInBytes()).isNull();
+  }
+
+  @Test
+  void overwritesMatchingPartitionAndRetainsHistory() throws IOException {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).appendFile(B).commit();
+    long previous = table.currentSnapshot().snapshotId();
+    table.newOverwrite().overwriteByRowFilter(Expressions.equal("id", 1)).addFile(C).commit();
+
+    assertThat(files(table.newScan())).containsExactlyInAnyOrder(B.location(), C.location());
+    assertThat(files(table.newScan().useSnapshot(previous)))
+        .containsExactlyInAnyOrder(A.location(), B.location());
+    assertThat(table.currentSnapshot().summary())
+        .containsEntry(SnapshotSummary.DELETED_FILES_PROP, "1")
+        .containsEntry(SnapshotSummary.TOTAL_DATA_FILES_PROP, "2");
+  }
+
+  @Test
+  void rejectsPartialFileDelete() {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    assertThatThrownBy(
+            () ->
+                table
+                    .newDelete()
+                    .deleteFromRowFilter(Expressions.equal("value", "partial"))
+                    .commit())
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("some, but not all, rows match");
+  }
+
+  @Test
+  void requiresEveryRewriteInput() {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    assertThatThrownBy(
+            () ->
+                table
+                    .newRewrite()
+                    .validateFromSnapshot(table.currentSnapshot().snapshotId())
+                    .deleteFile(B)
+                    .addFile(C)
+                    .commit())
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("Missing required files to delete");
+  }
+
+  @Test
+  void replacesDeletionVectorAndPreservesLineage() throws IOException {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    DeleteFile first = dv(A, "first");
+    DeleteFile second = dv(A, "second");
+    table
+        .newRowDelta()
+        .validateFromSnapshot(table.currentSnapshot().snapshotId())
+        .addDeletes(first)
+        .commit();
+
+    table
+        .newRowDelta()
+        .validateFromSnapshot(table.currentSnapshot().snapshotId())
+        .removeDeletes(first)
+        .addDeletes(second)
+        .commit();
+
+    try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+      assertThat(tasks)
+          .singleElement()
+          .satisfies(
+              task -> {
+                assertThat(task.file().firstRowId()).isZero();
+                assertThat(task.deletes())
+                    .extracting(DeleteFile::location)
+                    .containsExactly(second.location());
+              });
+    }
+    Schema projection = new Schema(TrackedFile.TRACKING);
+    try (CloseableIterable<TrackedFile> entries =
+        InternalData.read(
+                FileFormat.PARQUET,
+                table.io().newInputFile(table.currentSnapshot().rootManifestLocation()))
+            .project(projection)
+            .setRootType(TrackedFileStruct.class)
+            .setCustomType(TrackedFile.TRACKING.fieldId(), TrackingStruct.class)
+            .build()) {
+      assertThat(entries)
+          .extracting(
+              file -> file.tracking().status(), file -> file.tracking().modifiedSnapshotId())
+          .containsExactlyInAnyOrder(
+              tuple(EntryStatus.MODIFIED, table.currentSnapshot().snapshotId()),
+              tuple(EntryStatus.REPLACED, table.currentSnapshot().parentId()));
+    }
+  }
+
+  @Test
+  void cleansMergedVectorsFromUncommittedAttempts() throws IOException {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    OutputFileFactory outputs =
+        OutputFileFactory.builderFor(table, 0, 0).format(FileFormat.PUFFIN).build();
+    DeleteFile first = writeDV(table, outputs, A, 0);
+    DeleteFile second = writeDV(table, outputs, A, 1);
+    RowDelta delta =
+        table
+            .newRowDelta()
+            .validateFromSnapshot(table.currentSnapshot().snapshotId())
+            .addDeletes(first)
+            .addDeletes(second);
+    Snapshot pending = delta.apply();
+    String uncommitted =
+        Iterables.getOnlyElement(AdaptiveMetadataTestBase.readRoot(table, pending))
+            .deletionVector()
+            .location();
+    assertThat(table.io().newInputFile(uncommitted).exists()).isTrue();
+
+    delta.commit();
+
+    assertThat(table.io().newInputFile(uncommitted).exists()).isFalse();
+    assertThat(table.io().newInputFile(first.location()).exists()).isTrue();
+    assertThat(table.io().newInputFile(second.location()).exists()).isTrue();
+    try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+      DeleteFile committed = Iterables.getOnlyElement(Iterables.getOnlyElement(tasks).deletes());
+      assertThat(DVUtil.readDV(committed, table.io()).cardinality()).isEqualTo(2);
+    }
+  }
+
+  @Test
+  void masksOldLeafEntriesAcrossCommits() throws IOException {
+    Table table = createTable(3);
+    table.newAppend().appendFile(A).appendFile(B).commit();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table.newDelete().deleteFile(A).commit();
+    assertThat(files(table.newScan())).containsExactly(B.location());
+    table.newAppend().appendFile(C).commit();
+    assertThat(files(table.newScan())).containsExactlyInAnyOrder(B.location(), C.location());
+    table.newDelete().deleteFile(B).commit();
+    assertThat(files(table.newScan())).containsExactly(C.location());
+  }
+
+  @Test
+  void replacesPreUpgradeDVWithColocatedDV() throws IOException {
+    Table table = createTable(3);
+    table.newAppend().appendFile(A).commit();
+    DeleteFile legacy = dv(A, "legacy");
+    table.newRowDelta().addDeletes(legacy).commit();
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    long parent = table.currentSnapshot().snapshotId();
+    DeleteFile replacement = dv(A, "replacement");
+
+    assertThatThrownBy(
+            () -> table.newRowDelta().validateFromSnapshot(parent).addDeletes(replacement).commit())
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining("without removing the previous vector");
+    table
+        .newRowDelta()
+        .validateFromSnapshot(parent)
+        .removeDeletes(legacy)
+        .addDeletes(replacement)
+        .commit();
+    try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+      assertThat(tasks)
+          .singleElement()
+          .satisfies(
+              task ->
+                  assertThat(task.deletes())
+                      .extracting(DeleteFile::location)
+                      .containsExactly(replacement.location()));
+    }
+  }
+
+  @Test
+  void retriesDeleteAgainstConcurrentAppend() throws IOException {
+    Table table = createTable(4);
+    table.newAppend().appendFile(A).commit();
+    DeleteFiles pending = table.newDelete().deleteFile(A);
+    pending.apply();
+    table.newAppend().appendFile(B).commit();
+    pending.commit();
+    assertThat(files(table.newScan())).containsExactly(B.location());
+    assertThat(table.currentSnapshot().summary())
+        .containsEntry(SnapshotSummary.DELETED_FILES_PROP, "1");
+  }
+
+  private Table createTable(int version) {
+    return catalog
+        .buildTable(TABLE, SCHEMA)
+        .withPartitionSpec(SPEC)
+        .withLocation("s3://warehouse/db/table")
+        .withProperty(TableProperties.FORMAT_VERSION, String.valueOf(version))
+        .create();
+  }
+
+  private static List<String> files(TableScan scan) throws IOException {
+    try (CloseableIterable<FileScanTask> tasks = scan.planFiles()) {
+      List<String> files = Lists.newArrayList();
+      for (FileScanTask task : tasks) {
+        files.add(task.file().location());
+      }
+      return files;
+    }
+  }
+
+  private static DataFile dataFile(String name, int id) {
+    return DataFiles.builder(SPEC)
+        .withPath("s3://warehouse/data/" + name + ".parquet")
+        .withPartitionPath("id=" + id)
+        .withRecordCount(4)
+        .withFileSizeInBytes(200)
+        .build();
+  }
+
+  private static DeleteFile writeDV(Table table, OutputFileFactory outputs, DataFile file, long pos)
+      throws IOException {
+    DVFileWriter writer = new BaseDVFileWriter(outputs, ignored -> null);
+    try (writer) {
+      writer.delete(file.location(), pos, table.spec(), file.partition());
+    }
+    return Iterables.getOnlyElement(writer.result().deleteFiles());
+  }
+
+  private static DeleteFile dv(DataFile file, String name) {
+    return FileMetadata.deleteFileBuilder(SPEC)
+        .ofPositionDeletes()
+        .withPath("s3://warehouse/data/" + name + ".puffin")
+        .withPartition(file.partition())
+        .withReferencedDataFile(file.location())
+        .withContentOffset(4)
+        .withContentSizeInBytes(28)
+        .withFileSizeInBytes(100)
+        .withRecordCount(1)
+        .build();
+  }
+}

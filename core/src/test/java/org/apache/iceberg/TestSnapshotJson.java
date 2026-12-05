@@ -19,10 +19,12 @@
 package org.apache.iceberg;
 
 import static org.apache.iceberg.Files.localInput;
+import static org.apache.iceberg.Files.localOutput;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -198,6 +200,7 @@ public class TestSnapshotJson {
             1,
             null,
             "file:/tmp/root.parquet",
+            96L,
             null,
             null,
             null,
@@ -210,6 +213,7 @@ public class TestSnapshotJson {
     Snapshot snapshot = SnapshotParser.fromJson(json);
     assertThat(snapshot).isEqualTo(expected);
     assertThat(snapshot.constraintStatuses()).isEqualTo(statuses);
+    assertThat(snapshot.rootSizeInBytes()).isEqualTo(96L);
   }
 
   @Test
@@ -230,7 +234,7 @@ public class TestSnapshotJson {
             null);
 
     String json = SnapshotParser.toJson(expected, false);
-    assertThat(json).doesNotContain("constraint-statuses");
+    assertThat(json).doesNotContain("constraint-statuses", "root-size-in-bytes");
     assertThat(SnapshotParser.fromJson(json).constraintStatuses()).isEmpty();
   }
 
@@ -300,7 +304,7 @@ public class TestSnapshotJson {
     try (ManifestListWriter writer =
         ManifestLists.write(
             1,
-            Files.localOutput(manifestList),
+            localOutput(manifestList),
             PlaintextEncryptionManager.instance(),
             snapshotId,
             parentSnapshotId,
@@ -383,6 +387,34 @@ public class TestSnapshotJson {
                 + "}",
             currentMs);
     assertThat(SnapshotParser.toJson(snap)).isEqualTo(expected);
+  }
+
+  @Test
+  void rootDescriptorUsesRecordedSizeWithoutOpeningFile() {
+    Snapshot snapshot =
+        SnapshotParser.fromJson(
+            """
+            {"snapshot-id":1,"timestamp-ms":1,"root-manifest":"metadata/root.parquet",
+             "root-size-in-bytes":4294967296}
+            """);
+
+    ManifestFile root = RootManifestFile.from(snapshot, temp.toUri().toString(), ops.io());
+    assertThat(root.length()).isEqualTo(1L << 32);
+  }
+
+  @Test
+  void measuresRootSizeForSnapshotsWrittenBeforeSizeWasRecorded() throws IOException {
+    Path rootPath = Files.write(temp.resolve("root.parquet"), new byte[17]);
+    Snapshot snapshot =
+        SnapshotParser.fromJson(
+            """
+            {"snapshot-id":1,"timestamp-ms":1,"root-manifest":"%s"}
+            """
+                .formatted(rootPath.toUri()));
+
+    assertThat(snapshot.rootSizeInBytes()).isNull();
+    ManifestFile root = RootManifestFile.from(snapshot, temp.toUri().toString(), ops.io());
+    assertThat(root.length()).isEqualTo(Files.size(rootPath));
   }
 
   @Test

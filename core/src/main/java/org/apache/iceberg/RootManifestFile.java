@@ -38,9 +38,10 @@ class RootManifestFile implements ManifestFile {
     }
 
     String location = LocationUtil.resolveLocation(tableLocation, snapshot.rootManifestLocation());
+    Long size = snapshot.rootSizeInBytes();
     return new RootManifestFile(
         location,
-        io.newInputFile(location).getLength(),
+        size != null ? size : io.newInputFile(location).getLength(),
         snapshot.snapshotId(),
         snapshot.sequenceNumber(),
         TimeUnit.MILLISECONDS.toMicros(snapshot.timestampMillis()),
