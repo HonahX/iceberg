@@ -155,18 +155,21 @@ class V4ManifestReader extends CloseableGroup implements CloseableIterable<Track
 
   @Override
   public CloseableIterator<TrackedFile> iterator() {
-    // first row ID assignment must happen first to maintain consistent assignment when files are
-    // removed or filtered
+    return entries(true);
+  }
+
+  CloseableIterator<TrackedFile> allEntries() {
+    return entries(false);
+  }
+
+  private CloseableIterator<TrackedFile> entries(boolean onlyLive) {
+    // Assign row IDs before filtering, including for entries masked by a manifest DV.
     CloseableIterable<TrackedFile> files = CloseableIterable.transform(open(), applyInheritance());
-
     files = CloseableIterable.transform(files, this::projectPartition);
-
-    if (dv != null) {
+    if (onlyLive) {
       files =
           CloseableIterable.filter(
-              files, file -> file.tracking().isLive() && !isDeletedByMDV(file));
-    } else {
-      files = CloseableIterable.filter(files, file -> file.tracking().isLive());
+              files, file -> file.tracking().isLive() && (dv == null || !isDeletedByMDV(file)));
     }
 
     if (statsFilter != null) {
