@@ -345,7 +345,7 @@ public class TableMetadata implements Serializable {
     this.metadataFileLocation = metadataFileLocation;
     this.formatVersion = formatVersion;
     this.uuid = uuid;
-    this.location = location != null ? LocationUtil.stripTrailingSlash(location) : null;
+    this.location = locationOptional ? location : LocationUtil.stripTrailingSlash(location);
     this.lastSequenceNumber = lastSequenceNumber;
     this.lastUpdatedMillis = lastUpdatedMillis;
     this.lastColumnId = lastColumnId;

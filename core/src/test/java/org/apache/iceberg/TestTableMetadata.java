@@ -69,6 +69,7 @@ import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.transforms.Transforms;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.util.JsonUtil;
+import org.apache.iceberg.util.LocationUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1251,6 +1252,17 @@ public class TestTableMetadata {
     // and the round trip must succeed with a null location
     TableMetadata parsed = TableMetadataParser.fromJson(json);
     assertThat(parsed.location()).isNull();
+  }
+
+  @Test
+  void preservesV4BaseLocationForRelativePaths() {
+    TableMetadata metadata =
+        TableMetadata.newTableMetadata(
+            TEST_SCHEMA, SPEC_5, SORT_ORDER_3, TEST_LOCATION + "/", Map.of(), 4);
+    TableMetadata parsed = TableMetadataParser.fromJson(TableMetadataParser.toJson(metadata));
+
+    assertThat(LocationUtil.resolveLocation(parsed.location(), "data/file.parquet"))
+        .isEqualTo(TEST_LOCATION + "//data/file.parquet");
   }
 
   @Test
