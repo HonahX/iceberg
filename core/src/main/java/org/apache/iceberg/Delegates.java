@@ -197,6 +197,11 @@ class Delegates {
     }
 
     @Override
+    public DeletionVector deletionVector() {
+      return wrappedAsDataFile.deletionVector();
+    }
+
+    @Override
     public DataFile copy() {
       return wrap(wrappedAsDataFile.copy());
     }

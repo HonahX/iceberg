@@ -243,7 +243,7 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
 
   /** Add a data file to the new snapshot. */
   protected void add(DataFile file) {
-    Preconditions.checkNotNull(file, "Invalid data file: null");
+    validateNewDataFile(file);
     PartitionSpec spec = spec(file.specId());
     Preconditions.checkArgument(
         spec != null,

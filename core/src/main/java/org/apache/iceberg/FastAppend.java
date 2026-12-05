@@ -76,7 +76,7 @@ class FastAppend extends SnapshotProducer<AppendFiles> implements AppendFiles {
 
   @Override
   public FastAppend appendFile(DataFile file) {
-    Preconditions.checkNotNull(file, "Invalid data file: null");
+    validateNewDataFile(file);
     PartitionSpec spec = spec(file.specId());
     Preconditions.checkArgument(
         spec != null,
