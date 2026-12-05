@@ -86,6 +86,7 @@ public class ExpireSnapshotsSparkAction extends BaseSparkAction<ExpireSnapshotsS
   private ExecutorService deleteExecutorService = null;
   private Dataset<FileInfo> expiredFileDS = null;
   private Boolean cleanExpiredMetadata = null;
+  private TableMetadata protectedMetadata = null;
 
   ExpireSnapshotsSparkAction(SparkSession spark, Table table) {
     super(spark);
@@ -154,11 +155,6 @@ public class ExpireSnapshotsSparkAction extends BaseSparkAction<ExpireSnapshotsS
   public Dataset<FileInfo> expireFiles() {
     if (expiredFileDS == null) {
       TableMetadata originalMetadata = ops.refresh();
-      ValidationException.check(
-          originalMetadata.snapshots().stream()
-              .noneMatch(snapshot -> snapshot.rootManifestLocation() != null),
-          "Cannot expire snapshots: this action does not support tables with root manifests");
-
       // perform expiration
       org.apache.iceberg.ExpireSnapshots expireSnapshots = table.expireSnapshots();
 
@@ -180,17 +176,24 @@ public class ExpireSnapshotsSparkAction extends BaseSparkAction<ExpireSnapshotsS
 
       expireSnapshots.cleanupLevel(CleanupLevel.NONE).commit();
 
-      // fetch valid files after expiration
       TableMetadata updatedMetadata = ops.refresh();
-      Dataset<FileInfo> validFileDS = fileDS(updatedMetadata);
-
-      // fetch files referenced by expired snapshots
       Set<Long> deletedSnapshotIds = findExpiredSnapshotIds(originalMetadata, updatedMetadata);
-      Dataset<FileInfo> deleteCandidateFileDS =
-          deleteCandidateFileDS(originalMetadata, deletedSnapshotIds);
-
-      // determine expired files
-      this.expiredFileDS = deleteCandidateFileDS.except(validFileDS);
+      if (originalMetadata.formatVersion() >= 4 || updatedMetadata.formatVersion() >= 4) {
+        this.protectedMetadata = updatedMetadata;
+        this.expiredFileDS =
+            withoutRetainedPaths(
+                filesForExpiration(originalMetadata, deletedSnapshotIds, true), updatedMetadata);
+      } else {
+        this.expiredFileDS =
+            deleteCandidateFileDS(originalMetadata, deletedSnapshotIds)
+                .except(fileDS(updatedMetadata));
+      }
+    } else if (protectedMetadata != null) {
+      TableMetadata current = ops.refresh();
+      if (!sameVersion(protectedMetadata, current)) {
+        this.expiredFileDS = withoutRetainedPaths(expiredFileDS, current);
+        this.protectedMetadata = current;
+      }
     }
 
     return expiredFileDS;
@@ -231,15 +234,46 @@ public class ExpireSnapshotsSparkAction extends BaseSparkAction<ExpireSnapshotsS
   }
 
   private ExpireSnapshots.Result doExecute() {
-    if (streamResults()) {
-      return deleteFiles(expireFiles().toLocalIterator());
-    } else {
-      return deleteFiles(expireFiles().collectAsList().iterator());
+    Dataset<FileInfo> ready = expireFiles();
+    Iterator<FileInfo> files =
+        streamResults() ? ready.toLocalIterator() : ready.collectAsList().iterator();
+    if (protectedMetadata != null
+        && files.hasNext()
+        && !sameVersion(protectedMetadata, ops.refresh())) {
+      LOG.info("Skipping expired file cleanup because the table changed during planning");
+      return deleteFiles(Collections.emptyIterator());
     }
+    return deleteFiles(files);
+  }
+
+  private static boolean sameVersion(TableMetadata planned, TableMetadata current) {
+    return planned == current
+        || (planned.metadataFileLocation() != null
+            && planned.metadataFileLocation().equals(current.metadataFileLocation()));
   }
 
   private boolean streamResults() {
     return PropertyUtil.propertyAsBoolean(options(), STREAM_RESULTS, STREAM_RESULTS_DEFAULT);
+  }
+
+  private Dataset<FileInfo> withoutRetainedPaths(
+      Dataset<FileInfo> candidates, TableMetadata metadata) {
+    ValidationException.check(
+        metadata.propertyAsBoolean(GC_ENABLED, GC_ENABLED_DEFAULT),
+        "Cannot expire snapshots: GC is disabled (deleting files may corrupt other tables)");
+    Dataset<FileInfo> retained = filesForExpiration(metadata, null, false);
+    return candidates
+        .join(retained.select("path"), "path", "left_anti")
+        .dropDuplicates("path")
+        .as(FileInfo.ENCODER);
+  }
+
+  private Dataset<FileInfo> filesForExpiration(
+      TableMetadata metadata, Set<Long> ids, boolean expired) {
+    Table staticTable = newStaticTable(metadata, table.io());
+    return snapshotFileDS(staticTable, ids, expired)
+        .union(manifestListDS(staticTable, ids))
+        .union(statisticsFileDS(staticTable, ids));
   }
 
   private Dataset<FileInfo> fileDS(TableMetadata metadata) {

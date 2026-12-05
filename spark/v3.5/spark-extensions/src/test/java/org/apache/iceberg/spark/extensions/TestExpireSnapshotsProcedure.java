@@ -64,6 +64,38 @@ public class TestExpireSnapshotsProcedure extends ExtensionsTestBase {
   }
 
   @Test
+  void expiresNativeRootAndPreservesTaggedData() {
+    sql(
+        "CREATE TABLE %s (id bigint) USING iceberg TBLPROPERTIES ('format-version'='4')",
+        tableName);
+    sql("INSERT INTO %s VALUES (1)", tableName);
+    Table table = validationCatalog.loadTable(tableIdent);
+    Snapshot first = table.currentSnapshot();
+    table.manageSnapshots().createTag("audit", first.snapshotId()).commit();
+    sql("INSERT OVERWRITE %s VALUES (2)", tableName);
+    table.refresh();
+    Snapshot second = table.currentSnapshot();
+    sql("INSERT OVERWRITE %s VALUES (3)", tableName);
+
+    List<Object[]> result =
+        sql(
+            "CALL %s.system.expire_snapshots(table => '%s', snapshot_ids => ARRAY(%sL), stream_results => true)",
+            catalogName, tableIdent, second.snapshotId());
+    assertEquals(
+        "One data file and its root expired",
+        ImmutableList.of(row(1L, 0L, 0L, 1L, 0L, 0L)),
+        result);
+    assertEquals(
+        "Tagged snapshot remains readable",
+        ImmutableList.of(row(1L)),
+        sql("SELECT id FROM %s VERSION AS OF %s", tableName, first.snapshotId()));
+    assertEquals(
+        "Current snapshot remains readable",
+        ImmutableList.of(row(3L)),
+        sql("SELECT id FROM %s", tableName));
+  }
+
+  @Test
   public void testExpireSnapshotsInEmptyTable() {
     sql("CREATE TABLE %s (id bigint NOT NULL, data string) USING iceberg", tableName);
 
