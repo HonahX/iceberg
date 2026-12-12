@@ -28,6 +28,10 @@ With a JDK 17 or 21 and uv, run from the repository root:
     uv run dev/spark-v4-e2e.py spark/v4.1/spark-runtime/build/libs/iceberg-spark-runtime-4.1_2.13-*.jar
 
 Use --work-dir to retain the catalog, warehouse, and checkpoints after the run.
+To read those same tables with a different Spark release, use its matching JAR and PySpark:
+
+    uv run --python 3.11 --with pyspark==3.5.10 python dev/spark-v4-e2e.py JAR35 --work-dir run35
+    uv run --python 3.11 --with pyspark==4.0.5 python dev/spark-v4-e2e.py JAR40 --read-from run35
 """
 
 import argparse
@@ -55,7 +59,7 @@ def local_path(location, base=None):
 
 def current_metadata(table):
     catalog, namespace, name = table.split(".")
-    with sqlite3.connect("catalog.db") as connection:
+    with sqlite3.connect("file:catalog.db?mode=ro", uri=True) as connection:
         (location,) = connection.execute(
             "SELECT metadata_location FROM iceberg_tables "
             "WHERE catalog_name=? AND table_namespace=? AND table_name=?",
@@ -73,6 +77,7 @@ def current_root(table):
     assert "manifest-list" not in snapshot, snapshot
     base = local_path(metadata["location"])
     root = local_path(snapshot["root-manifest"], base)
+    assert snapshot["root-size-in-bytes"] == root.stat().st_size, root
     with root.open("rb") as stream:
         assert stream.read(4) == b"PAR1", root
     return snapshot_id, base, root
@@ -188,14 +193,7 @@ def row_changes(spark, mode):
         "VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd') v(id,label)"
     )
     initial, _, _ = current_root(table)
-    original_row_ids = {
-        row.id: row._row_id
-        for row in spark.sql(f"SELECT id, _row_id FROM {table}").collect()
-    }
-    assert (
-        len(set(original_row_ids.values())) == 4
-        and None not in original_row_ids.values()
-    )
+    original_row_ids = row_ids(spark, table)
     spark.sql(f"UPDATE {table} SET label='B' WHERE id=2")
     check_rows(spark, table, [(1, "a"), (2, "B"), (3, "c"), (4, "d")])
     if name == "mor":
@@ -207,12 +205,24 @@ def row_changes(spark, mode):
         WHEN NOT MATCHED THEN INSERT (id,label) VALUES (s.id,s.label)"""
     )
     spark.sql(f"DELETE FROM {table} WHERE id=1")
-    expected = [(2, "B"), (3, "C"), (4, "d"), (5, "E")]
-    check_rows(spark.newSession(), table, expected)
-    current_row_ids = {
+    check_row_changes(spark.newSession(), table, initial, original_row_ids)
+    print(f"PASS {mode} UPDATE, MERGE and DELETE ({current_root(table)[0]})")
+
+
+def row_ids(spark, table):
+    return {
         row.id: row._row_id
         for row in spark.sql(f"SELECT id, _row_id FROM {table}").collect()
     }
+
+
+def check_row_changes(spark, table, initial, original_row_ids):
+    assert (
+        len(set(original_row_ids.values())) == 4
+        and None not in original_row_ids.values()
+    )
+    check_rows(spark, table, [(2, "B"), (3, "C"), (4, "d"), (5, "E")])
+    current_row_ids = row_ids(spark, table)
     assert all(current_row_ids[i] == original_row_ids[i] for i in (2, 3, 4)), (
         current_row_ids
     )
@@ -225,7 +235,17 @@ def row_changes(spark, mode):
         f"{table} VERSION AS OF {initial}",
         [(1, "a"), (2, "b"), (3, "c"), (4, "d")],
     )
-    print(f"PASS {mode} UPDATE, MERGE and DELETE ({current_root(table)[0]})")
+
+
+def read_existing_tables(spark):
+    for table in ("local.db.cow", "local.db.mor"):
+        initial = current_metadata(table)["snapshot-log"][0]["snapshot-id"]
+        original_ids = row_ids(spark, f"{table} VERSION AS OF {initial}")
+        check_row_changes(spark, table, initial, original_ids)
+        latest, base, root = current_root(table)
+        if table == "local.db.mor":
+            check_colocated_dv(spark, base, root)
+        print(f"PASS reopened {table} at snapshots {initial} and {latest}")
 
 
 def upgraded_table(spark):
@@ -679,10 +699,7 @@ def adaptive_appends(spark):
     original, _, _ = current_root(table)
     initial_leaves = leaves()
     assert len(initial_leaves) >= 2, initial_leaves
-    original_ids = {
-        row.id: row._row_id
-        for row in spark.sql(f"SELECT id, _row_id FROM {table}").collect()
-    }
+    original_ids = row_ids(spark, table)
     spark.sql(f"DELETE FROM {table} WHERE id=2")
     masked = {path for path, row in leaves().items() if row.manifest_info.dv}
     assert masked, leaves()
@@ -724,10 +741,7 @@ def adaptive_appends(spark):
     assert spark.table(f"{table}.all_manifests").count() >= len(carried)
     check_rows(spark.newSession(), table, [(i,) for i in (1, 3, 4, 5, 6, 7, 8)])
     check_rows(spark, f"{table} VERSION AS OF {original}", [(i,) for i in range(1, 7)])
-    final_ids = {
-        row.id: row._row_id
-        for row in spark.sql(f"SELECT id, _row_id FROM {table}").collect()
-    }
+    final_ids = row_ids(spark, table)
     assert all(final_ids[i] == original_ids[i] for i in (1, 3, 4, 5, 6))
     assert len(set(final_ids.values())) == len(final_ids)
     print(
@@ -755,10 +769,12 @@ def jdbc_driver():
     return drivers[0]
 
 
-def run(jar, jdbc_jar, work, cases):
+def run(jar, jdbc_jar, work, cases, *, read_existing=False):
     os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
     # Keep the JDBC database, Spark's scratch files, and the private warehouse together.
     os.chdir(work)
+    db = work / "catalog.db"
+    uri = f"{db.as_uri()}?mode=ro" if read_existing else str(db)
     spark = (
         SparkSession.builder.master("local[2]")
         .appName("Iceberg V4 SDK verification")
@@ -772,7 +788,8 @@ def run(jar, jdbc_jar, work, cases):
         .config("spark.sql.catalog.local", "org.apache.iceberg.spark.SparkCatalog")
         .config("spark.sql.catalog.local.type", "jdbc")
         .config("spark.sql.catalog.local.jdbc.schema-version", "V1")
-        .config("spark.sql.catalog.local.uri", f"jdbc:sqlite:{work / 'catalog.db'}")
+        .config("spark.sql.catalog.local.jdbc.init-catalog-tables", not read_existing)
+        .config("spark.sql.catalog.local.uri", f"jdbc:sqlite:{uri}")
         .config("spark.sql.catalog.local.warehouse", (work / "warehouse").as_uri())
         .config("spark.sql.catalog.local.cache-enabled", "false")
         .config("spark.sql.iceberg.data-planning-mode", "DISTRIBUTED")
@@ -791,6 +808,10 @@ def run(jar, jdbc_jar, work, cases):
         print(
             f"Spark {spark.version}, runtime {jar.name}, SHA-256 {digest}", flush=True
         )
+        if read_existing:
+            read_existing_tables(spark)
+            return
+
         spark.sql("CREATE NAMESPACE local.db")
         for case in cases:
             print(f"Running {case}", flush=True)
@@ -847,13 +868,27 @@ if __name__ == "__main__":
     parser.add_argument(
         "--case", choices=choices, action="append", help="Run a subset of scenarios"
     )
-    parser.add_argument(
+    directory_options = parser.add_mutually_exclusive_group()
+    directory_options.add_argument(
+        "--read-from",
+        type=Path,
+        help="Reopen a retained run containing the copy-on-write and merge-on-read cases",
+    )
+    directory_options.add_argument(
         "--work-dir", type=Path, help="Preserve the warehouse in a new directory"
     )
     args = parser.parse_args()
+    if args.read_from and args.case:
+        parser.error(
+            "--read-from verifies both row-change tables and cannot run --case"
+        )
+    if args.read_from and not (args.read_from / "catalog.db").is_file():
+        parser.error(f"No catalog.db in {args.read_from}")
     jar_path = args.jar.resolve(strict=True)
     driver = args.jdbc_jar.resolve(strict=True) if args.jdbc_jar else jdbc_driver()
-    if args.work_dir:
+    if args.read_from:
+        run(jar_path, driver, args.read_from.resolve(), [], read_existing=True)
+    elif args.work_dir:
         directory = args.work_dir.resolve()
         directory.mkdir(parents=True)
         run(jar_path, driver, directory, args.case or choices)
