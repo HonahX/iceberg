@@ -35,6 +35,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import java.io.IOException;
 import java.math.RoundingMode;
+import java.net.URI;
 import java.time.Clock;
 import java.util.Arrays;
 import java.util.Collection;
@@ -75,6 +76,7 @@ import org.apache.iceberg.relocated.com.google.common.collect.Maps;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.relocated.com.google.common.math.IntMath;
 import org.apache.iceberg.util.Exceptions;
+import org.apache.iceberg.util.LocationUtil;
 import org.apache.iceberg.util.PropertyUtil;
 import org.apache.iceberg.util.SnapshotUtil;
 import org.apache.iceberg.util.Tasks;
@@ -665,17 +667,20 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
         // id in case another commit was added between this commit and the refresh.
         // it might not be known which commit attempt succeeded in some cases, so this only cleans
         // up the one that actually did succeed.
-        Snapshot saved = ops.refresh().snapshot(newSnapshotId.get());
+        TableMetadata refreshed = ops.refresh();
+        Snapshot saved = refreshed.snapshot(newSnapshotId.get());
         if (saved != null) {
+          String committedRoot = committedRootLocation(saved, refreshed.location());
           if (cleanupAfterCommit() || !createdV4Leaves.isEmpty()) {
-            Set<String> committed = committedManifestPaths(saved);
+            Set<String> committed =
+                committedManifestPaths(saved, committedRoot, refreshed.location());
             cleanUncommittedV4Leaves(committed);
             cleanUncommitted(committed);
           }
 
           // also clean up unused root files created by multiple attempts
           for (String rootLocation : rootToManifestLocations.keySet()) {
-            if (!rootLocation(saved).equals(rootLocation)) {
+            if (!committedRoot.equals(rootLocation)) {
               deleteFile(rootLocation);
             }
           }
@@ -698,10 +703,28 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
     }
   }
 
-  private static String rootLocation(Snapshot snapshot) {
-    return snapshot.manifestListLocation() != null
-        ? snapshot.manifestListLocation()
-        : snapshot.rootManifestLocation();
+  String committedRootLocation(Snapshot snapshot, String tableLocation) {
+    String root = snapshot.rootManifestLocation();
+    if (root == null) {
+      return snapshot.manifestListLocation();
+    }
+
+    if (rootToManifestLocations.containsKey(root)) {
+      return root;
+    }
+
+    String resolved = LocationUtil.resolveLocation(tableLocation, root);
+    if (resolved.startsWith("file:/") && !rootToManifestLocations.containsKey(resolved)) {
+      // Local FileIOs may represent the empty URI authority as either file:/ or file:///.
+      URI localFile = URI.create(resolved);
+      for (String written : rootToManifestLocations.keySet()) {
+        if (written.startsWith("file:/") && localFile.equals(URI.create(written))) {
+          return written;
+        }
+      }
+    }
+
+    return resolved;
   }
 
   private void notifyListeners() {
@@ -747,15 +770,16 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
     createdV4Leaves.clear();
   }
 
-  private Set<String> committedManifestPaths(Snapshot saved) {
-    Set<String> paths = writtenManifestPaths(rootLocation(saved));
+  private Set<String> committedManifestPaths(
+      Snapshot saved, String committedRoot, String tableLocation) {
+    Set<String> paths = writtenManifestPaths(committedRoot);
     if (paths != null) {
       // this producer wrote the manifest list, so its manifest paths are already in memory
       return paths;
     }
 
     // this producer did not write the manifest list (e.g. a fast-forward cherry-pick), so read it
-    return readManifestLocations(saved, base.location(), ops.io());
+    return readManifestLocations(saved, tableLocation, ops.io());
   }
 
   /**

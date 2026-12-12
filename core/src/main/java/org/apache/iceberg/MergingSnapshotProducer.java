@@ -1241,13 +1241,15 @@ abstract class MergingSnapshotProducer<ThisT> extends SnapshotProducer<ThisT> {
   @Override
   protected void cleanUncommitted(Set<String> committed) {
     if (!mergedDVByRoot.isEmpty()) {
-      Snapshot saved = ops().current().snapshot(snapshotId());
+      TableMetadata metadata = ops().current();
+      Snapshot saved = metadata.snapshot(snapshotId());
       if (saved != null) {
+        String committedRoot = committedRootLocation(saved, metadata.location());
         mergedDVByRoot
             .entrySet()
             .removeIf(
                 entry -> {
-                  if (entry.getKey().equals(saved.rootManifestLocation())) {
+                  if (entry.getKey().equals(committedRoot)) {
                     return false;
                   }
 
