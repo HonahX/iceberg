@@ -177,9 +177,12 @@ class SparkBatch implements Batch {
 
   // conditions for using ORC batch reads:
   // - ORC vectorization is enabled
+  // - neither row lineage column is projected
   // - all tasks are of type FileScanTask and read only ORC files with no delete files
   private boolean useOrcBatchReads() {
     return readConf.orcVectorizationEnabled()
+        && expectedSchema.findField(MetadataColumns.ROW_ID.fieldId()) == null
+        && expectedSchema.findField(MetadataColumns.LAST_UPDATED_SEQUENCE_NUMBER.fieldId()) == null
         && taskGroups.stream().allMatch(this::supportsOrcBatchReads);
   }
 
