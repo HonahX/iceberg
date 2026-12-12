@@ -22,15 +22,31 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.TableMetadataParser;
 import org.apache.iceberg.types.Types;
+import org.apache.iceberg.util.JsonUtil;
 import org.junit.jupiter.api.Test;
 
 public class TestUnregisterTableResponseParser {
+
+  @Test
+  void preservesCatalogBaseAndLastMetadataFile() {
+    ObjectNode json = TestLoadTableResponseParser.responseJson(4);
+    ((ObjectNode) json.get("metadata")).remove("location");
+    json.put("table-location", "s3://warehouse/table");
+    json.put("metadata-location", "s3://catalog-storage/metadata/00002.json");
+
+    UnregisterTableResponse response = UnregisterTableResponseParser.fromJson(json);
+    assertThat(response.metadata().location()).isEqualTo("s3://warehouse/table");
+    assertThat(response.metadata().metadataFileLocation()).isEqualTo(response.metadataLocation());
+    JsonNode encoded = JsonUtil.parse(UnregisterTableResponseParser.toJson(response), node -> node);
+    assertThat(encoded).isEqualTo(json);
+  }
 
   @Test
   public void nullAndEmptyCheck() {

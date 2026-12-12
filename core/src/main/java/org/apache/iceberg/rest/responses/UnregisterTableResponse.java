@@ -18,6 +18,7 @@
  */
 package org.apache.iceberg.rest.responses;
 
+import javax.annotation.Nullable;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.rest.RESTResponse;
@@ -32,6 +33,13 @@ import org.immutables.value.Value;
 @Value.Immutable
 public interface UnregisterTableResponse extends RESTResponse {
   String metadataLocation();
+
+  /** Returns the base supplied by the catalog separately from the table metadata, if present. */
+  @Value.Default
+  @Nullable
+  default String tableLocation() {
+    return null;
+  }
 
   TableMetadata metadata();
 
