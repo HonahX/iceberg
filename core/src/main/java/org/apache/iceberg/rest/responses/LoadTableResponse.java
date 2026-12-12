@@ -44,6 +44,7 @@ public class LoadTableResponse implements RESTResponse {
 
   private String metadataLocation;
   private TableMetadata metadata;
+  private String tableLocation;
   private Map<String, String> config;
   private TableMetadata metadataWithLocation;
   private List<Credential> credentials;
@@ -56,12 +57,14 @@ public class LoadTableResponse implements RESTResponse {
 
   private LoadTableResponse(
       String metadataLocation,
+      String tableLocation,
       TableMetadata metadata,
       Map<String, String> config,
       List<Credential> credentials,
       RemoteSigningConfig remoteSigningConfig,
       Labels labels) {
     this.metadataLocation = metadataLocation;
+    this.tableLocation = tableLocation;
     this.metadata = metadata;
     this.config = config;
     this.credentials = credentials;
@@ -76,6 +79,10 @@ public class LoadTableResponse implements RESTResponse {
 
   public String metadataLocation() {
     return metadataLocation;
+  }
+
+  String tableLocation() {
+    return tableLocation;
   }
 
   public TableMetadata tableMetadata() {
@@ -119,6 +126,7 @@ public class LoadTableResponse implements RESTResponse {
 
   public static class Builder {
     private String metadataLocation;
+    private String tableLocation;
     private TableMetadata metadata;
     private final Map<String, String> config = Maps.newHashMap();
     private final List<Credential> credentials = Lists.newArrayList();
@@ -130,6 +138,11 @@ public class LoadTableResponse implements RESTResponse {
     public Builder withTableMetadata(TableMetadata tableMetadata) {
       this.metadataLocation = tableMetadata.metadataFileLocation();
       this.metadata = tableMetadata;
+      return this;
+    }
+
+    Builder withTableLocation(String newTableLocation) {
+      this.tableLocation = newTableLocation;
       return this;
     }
 
@@ -166,7 +179,13 @@ public class LoadTableResponse implements RESTResponse {
     public LoadTableResponse build() {
       Preconditions.checkNotNull(metadata, "Invalid metadata: null");
       return new LoadTableResponse(
-          metadataLocation, metadata, config, credentials, remoteSigningConfig, labels);
+          metadataLocation,
+          tableLocation,
+          metadata,
+          config,
+          credentials,
+          remoteSigningConfig,
+          labels);
     }
   }
 }

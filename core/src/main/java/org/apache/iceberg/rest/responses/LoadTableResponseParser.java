@@ -33,11 +33,15 @@ import org.apache.iceberg.util.JsonUtil;
 public class LoadTableResponseParser {
 
   private static final String METADATA_LOCATION = "metadata-location";
+  private static final String TABLE_LOCATION = "table-location";
   private static final String METADATA = "metadata";
   private static final String CONFIG = "config";
   private static final String STORAGE_CREDENTIALS = "storage-credentials";
   private static final String REMOTE_SIGNING_CONFIG = "remote-signing-config";
   private static final String LABELS = "labels";
+  private static final String READ_RESTRICTIONS = "read-restrictions";
+  private static final String REQUIRED_ROW_FILTER = "required-row-filter";
+  private static final String REQUIRED_COLUMN_PROJECTIONS = "required-column-projections";
 
   private LoadTableResponseParser() {}
 
@@ -58,8 +62,7 @@ public class LoadTableResponseParser {
       gen.writeStringField(METADATA_LOCATION, response.metadataLocation());
     }
 
-    gen.writeFieldName(METADATA);
-    TableMetadataParser.toJson(response.tableMetadata(), gen);
+    writeMetadata(response.tableMetadata(), response.tableLocation(), gen);
 
     if (!response.config().isEmpty()) {
       JsonUtil.writeStringMap(CONFIG, response.config(), gen);
@@ -94,18 +97,11 @@ public class LoadTableResponseParser {
   public static LoadTableResponse fromJson(JsonNode json) {
     Preconditions.checkArgument(null != json, "Cannot parse load table response from null object");
 
-    String metadataLocation = null;
-    if (json.hasNonNull(METADATA_LOCATION)) {
-      metadataLocation = JsonUtil.getString(METADATA_LOCATION, json);
-    }
-
-    TableMetadata metadata = TableMetadataParser.fromJson(JsonUtil.get(METADATA, json));
-
-    if (null != metadataLocation) {
-      metadata = TableMetadata.buildFrom(metadata).withMetadataLocation(metadataLocation).build();
-    }
-
-    LoadTableResponse.Builder builder = LoadTableResponse.builder().withTableMetadata(metadata);
+    String metadataLocation = JsonUtil.getStringOrNull(METADATA_LOCATION, json);
+    String tableLocation = JsonUtil.getStringOrNull(TABLE_LOCATION, json);
+    TableMetadata metadata = readMetadata(json, metadataLocation, tableLocation);
+    LoadTableResponse.Builder builder =
+        LoadTableResponse.builder().withTableMetadata(metadata).withTableLocation(tableLocation);
 
     if (json.hasNonNull(CONFIG)) {
       builder.addAllConfig(JsonUtil.getStringMap(CONFIG, json));
@@ -125,5 +121,55 @@ public class LoadTableResponseParser {
     }
 
     return builder.build();
+  }
+
+  static void writeMetadata(TableMetadata metadata, String tableLocation, JsonGenerator gen)
+      throws IOException {
+    if (tableLocation != null) {
+      gen.writeStringField(TABLE_LOCATION, tableLocation);
+    }
+
+    gen.writeFieldName(METADATA);
+    TableMetadataParser.toJson(metadata, gen, tableLocation == null);
+  }
+
+  static TableMetadata readMetadata(JsonNode json, String metadataLocation, String tableLocation) {
+    checkReadRestrictions(json);
+    TableMetadata metadata =
+        TableMetadataParser.fromJson(metadataLocation, JsonUtil.get(METADATA, json), tableLocation);
+    Preconditions.checkArgument(
+        metadata.location() != null,
+        "Missing table base: supply table-location or metadata.location");
+    return metadata;
+  }
+
+  private static void checkReadRestrictions(JsonNode json) {
+    if (!json.hasNonNull(READ_RESTRICTIONS)) {
+      return;
+    }
+
+    JsonNode restrictions = json.get(READ_RESTRICTIONS);
+    if (restrictions.isObject()
+        && restrictions.properties().stream()
+            .allMatch(
+                entry ->
+                    switch (entry.getKey()) {
+                      case REQUIRED_ROW_FILTER -> isUnrestrictedFilter(entry.getValue());
+                      case REQUIRED_COLUMN_PROJECTIONS ->
+                          entry.getValue().isArray() && entry.getValue().isEmpty();
+                      default -> false;
+                    })) {
+      return;
+    }
+
+    throw new UnsupportedOperationException("Cannot apply read restrictions in table response");
+  }
+
+  private static boolean isUnrestrictedFilter(JsonNode filter) {
+    return filter.isNull()
+        || (filter.isBoolean() && filter.booleanValue())
+        || (filter.isObject()
+            && filter.size() == 1
+            && "true".equals(filter.path("type").textValue()));
   }
 }

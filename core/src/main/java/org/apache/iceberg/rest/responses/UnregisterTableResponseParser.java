@@ -22,14 +22,13 @@ import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import org.apache.iceberg.TableMetadata;
-import org.apache.iceberg.TableMetadataParser;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.util.JsonUtil;
 
 public class UnregisterTableResponseParser {
 
   private static final String METADATA_LOCATION = "metadata-location";
-  private static final String METADATA = "metadata";
+  private static final String TABLE_LOCATION = "table-location";
 
   private UnregisterTableResponseParser() {}
 
@@ -49,8 +48,7 @@ public class UnregisterTableResponseParser {
 
     gen.writeStringField(METADATA_LOCATION, response.metadataLocation());
 
-    gen.writeFieldName(METADATA);
-    TableMetadataParser.toJson(response.metadata(), gen);
+    LoadTableResponseParser.writeMetadata(response.metadata(), response.tableLocation(), gen);
 
     gen.writeEndObject();
   }
@@ -64,14 +62,13 @@ public class UnregisterTableResponseParser {
         null != json, "Cannot parse unregister table response from null object");
 
     String metadataLocation = JsonUtil.getString(METADATA_LOCATION, json);
-    TableMetadata metadata = TableMetadataParser.fromJson(JsonUtil.get(METADATA, json));
-
-    if (null == metadata.metadataFileLocation()) {
-      metadata = TableMetadata.buildFrom(metadata).withMetadataLocation(metadataLocation).build();
-    }
+    String tableLocation = JsonUtil.getStringOrNull(TABLE_LOCATION, json);
+    TableMetadata metadata =
+        LoadTableResponseParser.readMetadata(json, metadataLocation, tableLocation);
 
     return ImmutableUnregisterTableResponse.builder()
         .metadataLocation(metadataLocation)
+        .tableLocation(tableLocation)
         .metadata(metadata)
         .build();
   }

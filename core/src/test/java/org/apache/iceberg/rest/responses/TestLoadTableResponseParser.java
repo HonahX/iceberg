@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assumptions.assumeThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.List;
 import java.util.Map;
 import org.apache.iceberg.ImmutableFieldLabel;
@@ -35,11 +36,127 @@ import org.apache.iceberg.relocated.com.google.common.collect.ImmutableMap;
 import org.apache.iceberg.rest.ImmutableRemoteSigningConfig;
 import org.apache.iceberg.rest.credentials.ImmutableCredential;
 import org.apache.iceberg.types.Types;
+import org.apache.iceberg.util.JsonUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.FieldSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestLoadTableResponseParser {
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = "s3://catalog-storage/metadata/00002.json")
+  void resolvesV4TableLocationIndependentlyOfMetadataLocation(String metadataLocation) {
+    ObjectNode json = responseJson(4);
+    ((ObjectNode) json.get("metadata")).remove("location");
+    json.put("table-location", "s3://warehouse/relocated/");
+    if (metadataLocation != null) {
+      json.put("metadata-location", metadataLocation);
+    }
+
+    LoadTableResponse response = LoadTableResponseParser.fromJson(json);
+    TableMetadata metadata = response.tableMetadata();
+    assertThat(metadata.location()).isEqualTo("s3://warehouse/relocated/");
+    assertThat(metadata.metadataFileLocation()).isEqualTo(metadataLocation);
+    assertThat(metadata.lastUpdatedMillis())
+        .isEqualTo(json.at("/metadata/last-updated-ms").longValue());
+    assertThat(metadata.changes()).isEmpty();
+    assertThat(metadata.previousFiles()).isEmpty();
+    JsonNode encoded = JsonUtil.parse(LoadTableResponseParser.toJson(response), node -> node);
+    assertThat(encoded).isEqualTo(json);
+  }
+
+  @Test
+  void rejectsTwoTableBases() {
+    ObjectNode json = responseJson(4);
+    json.set("table-location", json.at("/metadata/location"));
+
+    assertThatThrownBy(() -> LoadTableResponseParser.fromJson(json))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("both table-location and metadata.location");
+  }
+
+  @Test
+  void rejectsRelativeCatalogBase() {
+    ObjectNode json = responseJson(4);
+    ((ObjectNode) json.get("metadata")).remove("location");
+    json.put("table-location", "relative/table");
+
+    assertThatThrownBy(() -> LoadTableResponseParser.fromJson(json))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("must be absolute");
+  }
+
+  @Test
+  void requiresTableBaseEvenWhenMetadataLocationIsSet() {
+    ObjectNode json = responseJson(4);
+    ((ObjectNode) json.get("metadata")).remove("location");
+    json.put("metadata-location", "s3://catalog-storage/metadata/00002.json");
+
+    assertThatThrownBy(() -> LoadTableResponseParser.fromJson(json))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Missing table base");
+  }
+
+  @Test
+  void requiresEmbeddedTableLocationBeforeV4() {
+    ObjectNode json = responseJson(3);
+    ((ObjectNode) json.get("metadata")).remove("location");
+    json.put("table-location", "s3://warehouse/relocated");
+
+    assertThatThrownBy(() -> LoadTableResponseParser.fromJson(json))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("location");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "{}",
+        "{\"required-column-projections\":[]}",
+        "{\"required-row-filter\":null}",
+        "{\"required-row-filter\":true}",
+        "{\"required-row-filter\":{\"type\":\"true\"},\"required-column-projections\":[]}"
+      })
+  void acceptsUnrestrictedResponses(String restrictions) {
+    ObjectNode json = responseJson(4);
+    json.set("read-restrictions", JsonUtil.parse(restrictions, node -> node));
+
+    assertThat(LoadTableResponseParser.fromJson(json).tableMetadata().location())
+        .isEqualTo("s3://warehouse/table");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "[]",
+        "{\"required-row-filter\":false}",
+        "{\"required-row-filter\":{\"type\":\"new-operation\"}}",
+        "{\"required-column-projections\":[{\"field-id\":1,\"action\":\"replace-with-null\"}]}",
+        "{\"required-column-projections\":{}}",
+        "{\"new-restriction\":[]}"
+      })
+  void refusesRestrictedOrUnrecognizedResponses(String restrictions) {
+    ObjectNode json = responseJson(4);
+    json.set("read-restrictions", JsonUtil.parse(restrictions, node -> node));
+
+    assertThatThrownBy(() -> LoadTableResponseParser.fromJson(json))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageContaining("Cannot apply read restrictions");
+  }
+
+  static ObjectNode responseJson(int formatVersion) {
+    TableMetadata metadata =
+        TableMetadata.newTableMetadata(
+            new Schema(Types.NestedField.required(1, "id", Types.LongType.get())),
+            PartitionSpec.unpartitioned(),
+            "s3://warehouse/table",
+            Map.of("format-version", Integer.toString(formatVersion)));
+    LoadTableResponse response = LoadTableResponse.builder().withTableMetadata(metadata).build();
+    return JsonUtil.parse(LoadTableResponseParser.toJson(response), node -> (ObjectNode) node);
+  }
 
   @Test
   public void nullAndEmptyCheck() {

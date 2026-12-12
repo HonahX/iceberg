@@ -164,13 +164,24 @@ public class TableMetadataParser {
     }
   }
 
-  @SuppressWarnings("checkstyle:CyclomaticComplexity")
   public static void toJson(TableMetadata metadata, JsonGenerator generator) throws IOException {
+    toJson(metadata, generator, true);
+  }
+
+  /** Writes metadata, optionally omitting the table location when supplied separately. */
+  @SuppressWarnings("checkstyle:CyclomaticComplexity")
+  public static void toJson(
+      TableMetadata metadata, JsonGenerator generator, boolean includeLocation) throws IOException {
+    Preconditions.checkArgument(
+        includeLocation
+            || metadata.formatVersion() >= TableMetadata.MIN_FORMAT_VERSION_OPTIONAL_LOCATION,
+        "Cannot omit table location in format v%s",
+        metadata.formatVersion());
     generator.writeStartObject();
 
     generator.writeNumberField(FORMAT_VERSION, metadata.formatVersion());
     generator.writeStringField(TABLE_UUID, metadata.uuid());
-    if (metadata.location() != null) {
+    if (includeLocation && metadata.location() != null) {
       generator.writeStringField(LOCATION, metadata.location());
     }
     if (metadata.formatVersion() > 1) {
@@ -360,8 +371,14 @@ public class TableMetadataParser {
     return fromJson((String) null, node);
   }
 
-  @SuppressWarnings({"checkstyle:CyclomaticComplexity", "checkstyle:MethodLength"})
   public static TableMetadata fromJson(String metadataLocation, JsonNode node) {
+    return fromJson(metadataLocation, node, null);
+  }
+
+  /** Parses metadata with a catalog-supplied base for a v4 table without an embedded location. */
+  @SuppressWarnings({"checkstyle:CyclomaticComplexity", "checkstyle:MethodLength"})
+  public static TableMetadata fromJson(
+      String metadataLocation, JsonNode node, String tableLocation) {
     Preconditions.checkArgument(
         node.isObject(), "Cannot parse metadata from a non-object: %s", node);
 
@@ -377,6 +394,12 @@ public class TableMetadataParser {
         formatVersion >= TableMetadata.MIN_FORMAT_VERSION_OPTIONAL_LOCATION
             ? JsonUtil.getStringOrNull(LOCATION, node)
             : JsonUtil.getString(LOCATION, node);
+    if (tableLocation != null) {
+      Preconditions.checkArgument(
+          location == null, "Cannot supply both table-location and metadata.location");
+      location = tableLocation;
+    }
+
     long lastSequenceNumber;
     if (formatVersion > 1) {
       lastSequenceNumber = JsonUtil.getLong(LAST_SEQUENCE_NUMBER, node);
