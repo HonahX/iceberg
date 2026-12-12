@@ -116,6 +116,7 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
   private final AtomicInteger attempt = new AtomicInteger(0);
   private final Map<String, Set<String>> rootToManifestLocations = Maps.newHashMap();
   private final Set<String> createdV4Leaves = Sets.newHashSet();
+  private boolean retainV4LeavesForRetry = false;
   private final long targetManifestSizeBytes;
   private final FileFormat manifestFormat;
   private final Map<String, String> manifestWriterProps;
@@ -762,12 +763,20 @@ abstract class SnapshotProducer<ThisT> implements SnapshotUpdate<ThisT> {
     cleanUncommitted(EMPTY_SET);
   }
 
+  void retainV4LeavesForTransactionRetry() {
+    this.retainV4LeavesForRetry = true;
+  }
+
   private void cleanUncommittedV4Leaves(Set<String> committed) {
     for (String location : Sets.difference(createdV4Leaves, committed)) {
       deleteFile(location);
     }
 
-    createdV4Leaves.clear();
+    if (retainV4LeavesForRetry) {
+      createdV4Leaves.retainAll(committed);
+    } else {
+      createdV4Leaves.clear();
+    }
   }
 
   private Set<String> committedManifestPaths(

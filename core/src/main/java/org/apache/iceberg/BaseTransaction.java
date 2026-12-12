@@ -127,8 +127,11 @@ public class BaseTransaction implements Transaction {
       ((SnapshotUpdate) update).deleteWith(enqueueDelete);
     }
 
-    if (update instanceof SnapshotProducer) {
-      ((SnapshotProducer) update).reportWith(reporter);
+    if (update instanceof SnapshotProducer<?> producer) {
+      producer.reportWith(reporter);
+      if (type == TransactionType.SIMPLE) {
+        producer.retainV4LeavesForTransactionRetry();
+      }
     }
 
     this.updates.add(update);
@@ -458,28 +461,35 @@ public class BaseTransaction implements Transaction {
   private Set<String> committedFiles(Set<Snapshot> snapshots) {
     Set<String> committedFiles = Sets.newHashSet();
 
-    for (Snapshot snap : snapshots) {
-      committedFiles.add(snap.manifestListLocation());
-      committedFiles.addAll(committedManifestPaths(snap));
+    for (Snapshot snapshot : snapshots) {
+      addCommittedFiles(snapshot, committedFiles);
     }
 
     return committedFiles;
   }
 
-  /** Returns this snapshot's manifest paths. */
-  private Set<String> committedManifestPaths(Snapshot snapshot) {
+  private void addCommittedFiles(Snapshot snapshot, Set<String> committedFiles) {
     for (PendingUpdate update : updates) {
       if (update instanceof SnapshotProducer<?> producer) {
-        Set<String> paths = producer.writtenManifestPaths(snapshot.manifestListLocation());
+        String root = producer.committedRootLocation(snapshot, current.location());
+        Set<String> paths = producer.writtenManifestPaths(root);
         if (paths != null) {
-          return paths;
+          committedFiles.add(root);
+          committedFiles.addAll(paths);
+          return;
         }
       }
     }
 
-    return snapshot.allManifests(ops.io()).stream()
-        .map(ManifestFile::path)
-        .collect(Collectors.toSet());
+    if (snapshot.rootManifestLocation() != null) {
+      ManifestFile root = RootManifestFile.from(snapshot, current.location(), ops.io());
+      committedFiles.add(root.path());
+      committedFiles.addAll(
+          V4ManifestReader.readManifestLocations(root, current.location(), ops.io()));
+    } else {
+      committedFiles.add(snapshot.manifestListLocation());
+      snapshot.allManifests(ops.io()).forEach(manifest -> committedFiles.add(manifest.path()));
+    }
   }
 
   public class TransactionTableOperations implements TableOperations {
