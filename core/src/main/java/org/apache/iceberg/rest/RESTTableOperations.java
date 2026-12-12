@@ -453,15 +453,30 @@ class RESTTableOperations implements TableOperations {
   }
 
   private TableMetadata updateCurrentMetadata(LoadTableResponse response) {
-    // Without a physical metadata file, two missing locations do not identify the same revision.
-    if (current == null
-        || response.metadataLocation() == null
-        || !response.metadataLocation().equals(current.metadataFileLocation())) {
-      this.current = checkUUID(current, response.tableMetadata());
+    if (current != null
+        && response.metadataLocation() != null
+        && response.metadataLocation().equals(current.metadataFileLocation())) {
+      return current;
+    }
+
+    TableMetadata updated = checkUUID(current, response.tableMetadata());
+    if (current == null || !sameInlineMetadata(current, updated)) {
+      this.current = updated;
       encryptionPropsFromMetadata(current);
     }
 
     return current;
+  }
+
+  private static boolean sameInlineMetadata(TableMetadata base, TableMetadata updated) {
+    // Transactions use object identity to decide whether to replay pending updates.
+    // Timestamps can rule out equality but cannot uniquely identify a revision.
+    return base.metadataFileLocation() == null
+        && updated.metadataFileLocation() == null
+        && base.lastUpdatedMillis() == updated.lastUpdatedMillis()
+        && RESTObjectMapper.mapper()
+            .valueToTree(base)
+            .equals(RESTObjectMapper.mapper().valueToTree(updated));
   }
 
   private static TableMetadata checkUUID(TableMetadata currentMetadata, TableMetadata newMetadata) {
