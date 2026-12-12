@@ -37,7 +37,8 @@ import org.apache.iceberg.util.SerializableMap;
  *
  * <p>While this class captures the metadata file location that can be used to load the complete
  * table metadata, it directly persists the current schema, spec, sort order, table properties to
- * avoid reading the metadata file from other nodes for frequently needed metadata.
+ * avoid reading the metadata file from other nodes for frequently needed metadata. A v4 table
+ * without a metadata file location carries its pinned metadata with it.
  *
  * <p>The implementation assumes the passed instances of {@link FileIO}, {@link EncryptionManager},
  * {@link LocationProvider} are serializable. If you are serializing the table using a custom
@@ -53,6 +54,8 @@ public class SerializableTable implements Table, HasTableOperations, Serializabl
   private final String name;
   private final String location;
   private final String metadataFileLocation;
+  private final String metadataAsJson;
+  private final String baseTableUuid;
   private final Map<String, String> properties;
   private final String schemaAsJson;
   private final int defaultSpecId;
@@ -76,7 +79,17 @@ public class SerializableTable implements Table, HasTableOperations, Serializabl
   protected SerializableTable(Table table) {
     this.name = table.name();
     this.location = table.location();
-    this.metadataFileLocation = metadataFileLocation(table);
+    TableMetadata metadata = metadata(table);
+    this.metadataFileLocation = metadata != null ? metadata.metadataFileLocation() : null;
+    this.formatVersion = metadata != null ? metadata.formatVersion() : UNKNOWN_FORMAT_VERSION;
+    boolean supportsExternalBase =
+        formatVersion >= TableMetadata.MIN_FORMAT_VERSION_OPTIONAL_LOCATION;
+    this.metadataAsJson =
+        supportsExternalBase && metadataFileLocation == null
+            ? TableMetadataParser.toJson(metadata)
+            : null;
+    this.baseTableUuid =
+        supportsExternalBase && metadataFileLocation != null ? metadata.uuid() : null;
     this.properties = SerializableMap.copyOf(table.properties());
     this.schemaAsJson = SchemaParser.toJson(table.schema());
     this.defaultSpecId = table.spec().specId();
@@ -94,7 +107,6 @@ public class SerializableTable implements Table, HasTableOperations, Serializabl
     this.locationProviderTry = Try.of(table::locationProvider);
     this.refs = SerializableMap.copyOf(table.refs());
     this.uuid = table.uuid();
-    this.formatVersion = formatVersion(table);
   }
 
   /**
@@ -112,19 +124,18 @@ public class SerializableTable implements Table, HasTableOperations, Serializabl
   }
 
   public String metadataFileLocation() {
-    if (metadataFileLocation == null) {
+    if (metadataFileLocation == null && metadataAsJson == null) {
       throw new UnsupportedOperationException(
           this.getClass().getName() + " does not have a metadata file location");
     }
     return metadataFileLocation;
   }
 
-  private String metadataFileLocation(Table table) {
-    if (table instanceof HasTableOperations) {
-      TableOperations ops = ((HasTableOperations) table).operations();
-      return ops.current().metadataFileLocation();
-    } else if (table instanceof BaseMetadataTable) {
-      return ((BaseMetadataTable) table).table().operations().current().metadataFileLocation();
+  private static TableMetadata metadata(Table table) {
+    if (table instanceof HasTableOperations tableWithOps) {
+      return tableWithOps.operations().current();
+    } else if (table instanceof BaseMetadataTable metadataTable) {
+      return metadataTable.table().operations().current();
     } else {
       return null;
     }
@@ -134,19 +145,25 @@ public class SerializableTable implements Table, HasTableOperations, Serializabl
     if (lazyTable == null) {
       synchronized (this) {
         if (lazyTable == null) {
-          if (metadataFileLocation == null) {
-            throw new UnsupportedOperationException(
-                "Cannot load metadata: metadata file location is null");
-          }
-
-          TableOperations ops =
-              new StaticTableOperations(metadataFileLocation, io, locationProvider());
-          this.lazyTable = newTable(ops, name);
+          this.lazyTable = newTable(staticOperations(), name);
         }
       }
     }
 
     return lazyTable;
+  }
+
+  private StaticTableOperations staticOperations() {
+    if (metadataFileLocation != null) {
+      return new StaticTableOperations(
+          metadataFileLocation, io, locationProvider(), baseTableUuid, location);
+    } else if (metadataAsJson != null) {
+      return new StaticTableOperations(
+          TableMetadataParser.fromJson(metadataAsJson), io, locationProvider());
+    } else {
+      throw new UnsupportedOperationException(
+          "Cannot load metadata: metadata file location is null");
+    }
   }
 
   protected Table newTable(TableOperations ops, String tableName) {
@@ -174,14 +191,6 @@ public class SerializableTable implements Table, HasTableOperations, Serializabl
           this.getClass().getName() + " does not have a format version");
     }
     return formatVersion;
-  }
-
-  private int formatVersion(Table table) {
-    try {
-      return TableUtil.formatVersion(table);
-    } catch (IllegalArgumentException e) {
-      return UNKNOWN_FORMAT_VERSION;
-    }
   }
 
   @Override

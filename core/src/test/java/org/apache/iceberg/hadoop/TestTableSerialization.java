@@ -25,16 +25,21 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Stream;
 import org.apache.iceberg.BaseTable;
+import org.apache.iceberg.DataFiles;
 import org.apache.iceberg.FileScanTask;
 import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.MetadataTableType;
@@ -43,20 +48,27 @@ import org.apache.iceberg.PositionDeletesScanTask;
 import org.apache.iceberg.PositionDeletesTable;
 import org.apache.iceberg.ScanTask;
 import org.apache.iceberg.SerializableTable;
+import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.StaticTableOperations;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.TableMetadata;
+import org.apache.iceberg.TableMetadataParser;
 import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.TableUtil;
 import org.apache.iceberg.TestHelpers;
 import org.apache.iceberg.Transaction;
+import org.apache.iceberg.exceptions.NotFoundException;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.types.Types;
+import org.apache.iceberg.util.JsonUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestTableSerialization extends HadoopTableTestBase {
 
@@ -159,6 +171,80 @@ public class TestTableSerialization extends HadoopTableTestBase {
 
     // We expect that the files changed in the meantime
     assertThat(deserializedFiles).isNotEqualTo(getFiles(table));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void plansPointerlessV4TableAfterSerialization(boolean kryo) throws IOException {
+    Table driver = SerializableTable.copyOf(v4Table(null, v4MetadataWithoutLocation()));
+    Table restored =
+        kryo
+            ? TestHelpers.KryoHelpers.roundTripSerialize(driver)
+            : deserializeFromBytes(serializeToBytes(driver));
+
+    assertThat(TableUtil.metadataFileLocation(restored)).isNull();
+    assertThat(restored.snapshots())
+        .extracting(Snapshot::snapshotId)
+        .containsExactly(table.currentSnapshot().snapshotId());
+    assertThat(getFiles(restored)).containsExactly(table.location() + "/data/a.parquet");
+  }
+
+  @Test
+  void loadsExternalBaseFromPinnedV4MetadataFile() throws IOException {
+    ObjectNode metadata = v4MetadataWithoutLocation();
+    Path file = tempDir.toPath().resolve("pinned.metadata.json");
+    Table driver = v4Table(file.toUri().toString(), metadata);
+    Table restored = deserializeFromBytes(serializeToBytes(driver));
+    Table snapshots =
+        deserializeFromBytes(
+            serializeToBytes(
+                MetadataTableUtils.createMetadataTableInstance(
+                    driver, MetadataTableType.SNAPSHOTS)));
+
+    assertThatThrownBy(restored::currentSnapshot)
+        .isInstanceOf(NotFoundException.class)
+        .hasMessageContaining(file.getFileName().toString());
+    Files.writeString(file, metadata.toString());
+
+    assertThat(TableUtil.metadataFileLocation(restored)).isEqualTo(file.toUri().toString());
+    assertThat(getFiles(restored)).containsExactly(table.location() + "/data/a.parquet");
+    assertThat(snapshots.currentSnapshot().snapshotId())
+        .isEqualTo(table.currentSnapshot().snapshotId());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"table-uuid", "location"})
+  void rejectsConflictingV4MetadataFile(String field) throws IOException {
+    ObjectNode metadata = v4MetadataWithoutLocation();
+    Path file = tempDir.toPath().resolve("conflict.metadata.json");
+    Table restored =
+        deserializeFromBytes(serializeToBytes(v4Table(file.toUri().toString(), metadata)));
+    String conflictingValue =
+        field.equals("table-uuid") ? UUID.randomUUID().toString() : tempDir.toURI().toString();
+    Files.writeString(file, metadata.put(field, conflictingValue).toString());
+
+    assertThatThrownBy(restored::currentSnapshot)
+        .isInstanceOf(ValidationException.class)
+        .hasMessageContaining(conflictingValue);
+  }
+
+  private ObjectNode v4MetadataWithoutLocation() throws IOException {
+    table.updateProperties().set(TableProperties.FORMAT_VERSION, "4").commit();
+    table
+        .newFastAppend()
+        .appendFile(DataFiles.builder(table.spec()).copy(FILE_A).withPath("data/a.parquet").build())
+        .commit();
+    TableMetadata current = ((BaseTable) table).operations().current();
+    ObjectNode metadata =
+        (ObjectNode) JsonUtil.mapper().readTree(TableMetadataParser.toJson(current));
+    metadata.remove("location");
+    return metadata;
+  }
+
+  private Table v4Table(String pointer, ObjectNode json) {
+    TableMetadata metadata = TableMetadataParser.fromJson(pointer, json, table.location());
+    return new BaseTable(
+        new StaticTableOperations(metadata, table.io(), table.locationProvider()), table.name());
   }
 
   private static Stream<Arguments> serializableMetadataTables() {
