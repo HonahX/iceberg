@@ -22,8 +22,16 @@ import static org.apache.iceberg.types.Types.NestedField.required;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.apache.iceberg.catalog.Namespace;
@@ -32,14 +40,20 @@ import org.apache.iceberg.deletes.BaseDVFileWriter;
 import org.apache.iceberg.deletes.DVFileWriter;
 import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.expressions.Expressions;
+import org.apache.iceberg.hadoop.HadoopTables;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.OutputFileFactory;
 import org.apache.iceberg.relocated.com.google.common.collect.Iterables;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.types.Types;
+import org.apache.iceberg.util.JsonUtil;
+import org.apache.iceberg.util.LocationUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TestV4FileChanges {
   private static final Schema SCHEMA =
@@ -216,10 +230,40 @@ class TestV4FileChanges {
     }
   }
 
-  @Test
-  void cleansMergedVectorsFromUncommittedAttempts() throws IOException {
-    Table table = createTable(4);
-    table.newAppend().appendFile(A).commit();
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void keepsCommittedRootAndLeavesWhenTheCatalogChangesTheirRootSpelling(
+      boolean relative, @TempDir Path temp) throws IOException {
+    Table table = withCatalogRootLocations(createLocalTable(temp), relative);
+    table.updateProperties().set(TableProperties.MANIFEST_TARGET_SIZE_BYTES, "1").commit();
+    AppendFiles append = table.newFastAppend().appendFile(A).appendFile(B);
+    Snapshot pending = append.apply();
+    String pendingLeaf =
+        AdaptiveMetadataTestBase.readRoot(table, pending).stream()
+            .filter(file -> file.contentType() == FileContent.DATA_MANIFEST)
+            .findFirst()
+            .orElseThrow()
+            .location();
+
+    append.commit();
+
+    String root = table.currentSnapshot().rootManifestLocation();
+    assertThat(LocationUtil.hasScheme(root)).isNotEqualTo(relative);
+    assertThat(
+            table.io().newInputFile(LocationUtil.resolveLocation(table.location(), root)).exists())
+        .isTrue();
+    assertThat(files(table.newScan())).containsExactlyInAnyOrder(A.location(), B.location());
+    assertThat(table.io().newInputFile(pending.rootManifestLocation()).exists()).isFalse();
+    assertThat(table.io().newInputFile(pendingLeaf).exists()).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void cleansMergedVectorsFromUncommittedAttempts(boolean relative, @TempDir Path temp)
+      throws IOException {
+    Table original = createLocalTable(temp);
+    original.newAppend().appendFile(A).commit();
+    Table table = withCatalogRootLocations(original, relative);
     OutputFileFactory outputs =
         OutputFileFactory.builderFor(table, 0, 0).format(FileFormat.PUFFIN).build();
     DeleteFile first = writeDV(table, outputs, A, 0);
@@ -393,6 +437,44 @@ class TestV4FileChanges {
         .addFile(C)
         .validateNoConflictingData()
         .validateNoConflictingDeletes();
+  }
+
+  private static Table createLocalTable(Path temp) {
+    return new HadoopTables()
+        .buildTable(temp.resolve("table").toUri().toString(), SCHEMA)
+        .withPartitionSpec(SPEC)
+        .withProperty(TableProperties.FORMAT_VERSION, "4")
+        .create();
+  }
+
+  private static Table withCatalogRootLocations(Table table, boolean relative) {
+    TableOperations backend = ((HasTableOperations) table).operations();
+    TableOperations ops = mock(TableOperations.class, delegatesTo(backend));
+    doAnswer(
+            call -> {
+              TableMetadata updated = call.getArgument(1);
+              JsonNode json = JsonUtil.mapper().readTree(TableMetadataParser.toJson(updated));
+              for (JsonNode snapshot : json.path("snapshots")) {
+                String root = snapshot.get("root-manifest").asText();
+                if (LocationUtil.hasScheme(root)) {
+                  Path path = Path.of(URI.create(root));
+                  Path base = Path.of(URI.create(updated.location()));
+                  String location =
+                      relative
+                          ? base.relativize(path).toString()
+                          : root.startsWith("file:///")
+                              ? path.toFile().toURI().toString()
+                              : path.toUri().toString();
+                  ((ObjectNode) snapshot).put("root-manifest", location);
+                }
+              }
+
+              backend.commit(call.getArgument(0), TableMetadataParser.fromJson(json));
+              return null;
+            })
+        .when(ops)
+        .commit(any(), any());
+    return new BaseTable(ops, table.name());
   }
 
   private Table createTable(int version) {
