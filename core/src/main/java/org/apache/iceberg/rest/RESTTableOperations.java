@@ -444,11 +444,10 @@ class RESTTableOperations implements TableOperations {
   }
 
   private TableMetadata updateCurrentMetadata(LoadTableResponse response) {
-    // LoadTableResponse is used to deserialize the response, but config is not allowed by the REST
-    // spec so it can be
-    // safely ignored. there is no requirement to update config on refresh or commit.
+    // Without a physical metadata file, two missing locations do not identify the same revision.
     if (current == null
-        || !Objects.equals(current.metadataFileLocation(), response.metadataLocation())) {
+        || response.metadataLocation() == null
+        || !response.metadataLocation().equals(current.metadataFileLocation())) {
       this.current = checkUUID(current, response.tableMetadata());
       encryptionPropsFromMetadata(current);
     }
