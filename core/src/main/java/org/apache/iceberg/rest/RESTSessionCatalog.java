@@ -88,6 +88,7 @@ import org.apache.iceberg.rest.RESTTableCache.TableWithETag;
 import org.apache.iceberg.rest.auth.AuthManager;
 import org.apache.iceberg.rest.auth.AuthManagers;
 import org.apache.iceberg.rest.auth.AuthSession;
+import org.apache.iceberg.rest.auth.OAuth2Properties;
 import org.apache.iceberg.rest.credentials.Credential;
 import org.apache.iceberg.rest.requests.CommitTransactionRequest;
 import org.apache.iceberg.rest.requests.CreateNamespaceRequest;
@@ -128,6 +129,15 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
     implements Configurable<Object>, Closeable {
   private static final Logger LOG = LoggerFactory.getLogger(RESTSessionCatalog.class);
   private static final String DEFAULT_FILE_IO_IMPL = "org.apache.iceberg.io.ResolvingFileIO";
+
+  // V2 delegates storage access only through storage-credentials and remote-signing-config.
+  // A FileIO may interpret arbitrary provider-specific settings as credentials.
+  private static final Set<String> V2_FILE_IO_OVERRIDES =
+      Set.of(
+          CatalogProperties.FILE_IO_IMPL,
+          "client.region",
+          OAuth2Properties.TOKEN,
+          OAuth2Properties.TOKEN_EXPIRES_IN_MS);
 
   // these default endpoints must not be updated in order to maintain backwards compatibility with
   // legacy servers
@@ -177,6 +187,7 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
   private Integer pageSize = null;
   private CloseableGroup closeables = null;
   private Set<Endpoint> endpoints;
+  private Endpoint loadTableEndpoint;
   private Supplier<Map<String, String>> mutationHeaders = Map::of;
   private KeyManagementClient keyManagementClient = null;
   private String namespaceSeparator = null;
@@ -259,6 +270,7 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
       this.endpoints = ImmutableSet.copyOf(config.endpoints());
     }
 
+    this.loadTableEndpoint = Endpoint.loadTable(endpoints);
     this.client = clientBuilder.apply(mergedProps);
     this.closeables.addCloseable(this.client);
 
@@ -465,12 +477,12 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
       LoadContext loadContext,
       Map<String, String> headers,
       Consumer<Map<String, String>> responseHeaders) {
-    Endpoint.check(endpoints, Endpoint.V1_LOAD_TABLE);
+    Endpoint.check(endpoints, loadTableEndpoint);
     AuthSession contextualSession = authManager.contextualSession(context, catalogAuth);
     return client
         .withAuthSession(contextualSession)
         .get(
-            paths.table(identifier),
+            paths.loadTable(identifier, loadTableEndpoint),
             RESTUtil.merge(
                 snapshotModeToParam(mode),
                 referencedByParam(
@@ -497,11 +509,11 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
       SessionContext context, TableIdentifier identifier, LoadContext loadContext) {
     Endpoint.check(
         endpoints,
-        Endpoint.V1_LOAD_TABLE,
+        loadTableEndpoint,
         () ->
             new NoSuchTableException(
                 "Unable to load table %s.%s: Server does not support endpoint %s",
-                name(), identifier, Endpoint.V1_LOAD_TABLE));
+                name(), identifier, loadTableEndpoint));
 
     checkIdentifierIsValid(identifier);
 
@@ -649,12 +661,17 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
               Map::of,
               mutationHeaders,
               tableFileIO(
-                  identifier, context, tableConf, loadContext, credentials, remoteSigningConfig),
+                  identifier,
+                  context,
+                  loadFileIOConfig(tableConf),
+                  loadContext,
+                  credentials,
+                  remoteSigningConfig),
               tableMetadata,
               endpoints,
               readQueryParams);
 
-      trackFileIO(ops);
+      configureTableOps(ops, identifier);
 
       RESTTable table = restTableForScanPlanning(ops, identifier, tableClient, tableConf, labels);
       if (table != null) {
@@ -727,7 +744,12 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
     return null;
   }
 
-  private void trackFileIO(RESTTableOperations ops) {
+  private void configureTableOps(RESTTableOperations ops, TableIdentifier identifier) {
+    if (Endpoint.V2_LOAD_TABLE.equals(loadTableEndpoint)) {
+      ops.configureLoadPath(
+          paths.table(identifier), paths.loadTable(identifier, loadTableEndpoint));
+    }
+
     // The catalog closes its own FileIO. Compare the underlying FileIO because ops.io() wraps it
     // for encrypted tables.
     if (io != ops.underlyingIO()) {
@@ -819,7 +841,7 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
             endpoints,
             Map.of());
 
-    trackFileIO(ops);
+    configureTableOps(ops, ident);
 
     RESTTable restTable =
         restTableForScanPlanning(ops, ident, tableClient, tableConf, response.labels());
@@ -1133,7 +1155,7 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
               endpoints,
               Map.of());
 
-      trackFileIO(ops);
+      configureTableOps(ops, ident);
 
       RESTTable restTable =
           restTableForScanPlanning(ops, ident, tableClient, tableConf, response.labels());
@@ -1178,7 +1200,7 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
               meta,
               endpoints);
 
-      trackFileIO(ops);
+      configureTableOps(ops, ident);
 
       return Transactions.createTableTransaction(
           fullName, ops, meta, metricsReporter(paths.metrics(ident), tableClient));
@@ -1241,7 +1263,7 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
               tableFileIO(
                   ident,
                   context,
-                  tableConf,
+                  loadFileIOConfig(tableConf),
                   LoadContext.empty(),
                   response.credentials(),
                   response.remoteSigningConfig()),
@@ -1250,7 +1272,7 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
               base,
               endpoints);
 
-      trackFileIO(ops);
+      configureTableOps(ops, ident);
 
       return Transactions.replaceTableTransaction(
           fullName, ops, replacement, metricsReporter(paths.metrics(ident), tableClient));
@@ -1367,6 +1389,14 @@ public class RESTSessionCatalog extends BaseViewSessionCatalog
               .map(c -> StorageCredential.create(c.prefix(), c.config()))
               .collect(Collectors.toList()));
     }
+  }
+
+  private Map<String, String> loadFileIOConfig(Map<String, String> tableConf) {
+    if (Endpoint.V2_LOAD_TABLE.equals(loadTableEndpoint)) {
+      return Maps.filterKeys(tableConf, V2_FILE_IO_OVERRIDES::contains);
+    }
+
+    return tableConf;
   }
 
   private FileIO tableFileIO(

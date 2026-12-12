@@ -72,6 +72,7 @@ class RESTTableOperations implements TableOperations {
   private final TableMetadata replaceBase;
   private final Set<Endpoint> endpoints;
   private final Map<String, String> readQueryParams;
+  private String loadPath;
   private UpdateType updateType;
   private TableMetadata current;
 
@@ -166,6 +167,7 @@ class RESTTableOperations implements TableOperations {
       Map<String, String> readQueryParams) {
     this.client = client;
     this.path = path;
+    this.loadPath = path;
     this.readHeaders = readHeaders;
     this.mutationHeaders = mutationHeaders;
     this.io = io;
@@ -197,12 +199,19 @@ class RESTTableOperations implements TableOperations {
     return current;
   }
 
+  void configureLoadPath(String defaultPath, String negotiatedPath) {
+    // Preserve a custom resource path supplied by a catalog's newTableOps override.
+    if (path.equals(defaultPath)) {
+      this.loadPath = negotiatedPath;
+    }
+  }
+
   @Override
   public TableMetadata refresh() {
-    Endpoint.check(endpoints, Endpoint.V1_LOAD_TABLE);
+    Endpoint.check(endpoints, Endpoint.loadTable(endpoints));
     return updateCurrentMetadata(
         client.get(
-            path,
+            loadPath,
             readQueryParams,
             LoadTableResponse.class,
             readHeaders,
