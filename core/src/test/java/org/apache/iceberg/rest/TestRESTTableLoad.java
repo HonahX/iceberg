@@ -28,7 +28,9 @@ import java.util.function.UnaryOperator;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.TableMetadataParser;
 import org.apache.iceberg.TableProperties;
+import org.apache.iceberg.Transaction;
 import org.apache.iceberg.catalog.LoadContext;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.ForbiddenException;
@@ -125,6 +127,25 @@ class TestRESTTableLoad {
         .filteredOn(r -> r.method() == HTTPMethod.POST)
         .extracting(HTTPRequest::path)
         .containsExactly("v1/namespaces/db/tables", V1_PATH);
+  }
+
+  @Test
+  void commitsSchemaTransactionWithoutAMetadataFile() {
+    backend.buildTable(IDENT, SCHEMA).withProperty(TableProperties.FORMAT_VERSION, "4").create();
+    this.transformLoad =
+        load ->
+            LoadTableResponse.builder()
+                .withTableMetadata(
+                    TableMetadataParser.fromJson(TableMetadataParser.toJson(load.tableMetadata())))
+                .build();
+    initialize(List.of(LOAD_V2, Endpoint.V1_UPDATE_TABLE), Map.of());
+
+    Transaction transaction = catalog.loadTable(IDENT).newTransaction();
+    transaction.updateSchema().addColumn("label", Types.StringType.get()).commit();
+    transaction.commitTransaction();
+
+    assertThat(backend.loadTable(IDENT).schema().findType("label"))
+        .isEqualTo(Types.StringType.get());
   }
 
   @Test

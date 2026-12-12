@@ -25,12 +25,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
+import org.apache.iceberg.TableMetadataParser;
 import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.inmemory.InMemoryFileIO;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
@@ -55,6 +57,15 @@ class TestRESTTableOperations {
   @Test
   void refreshesWithoutAMetadataFile() {
     respondToRefresh(updatedMetadata());
+
+    assertThat(ops.refresh().properties()).containsEntry("key", "value");
+  }
+
+  @Test
+  void refreshesPropertiesEvenWhenTheTimestampHasNotAdvanced() {
+    ObjectNode updated = RESTObjectMapper.mapper().valueToTree(updatedMetadata());
+    updated.put("last-updated-ms", base.lastUpdatedMillis());
+    respondToRefresh(TableMetadataParser.fromJson(updated));
 
     assertThat(ops.refresh().properties()).containsEntry("key", "value");
   }
