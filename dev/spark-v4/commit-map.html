@@ -27,6 +27,7 @@
 </head>
 <body>
 <header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
+<a href="tutorial.html">3.5 &amp; 4.0 tutorial</a>
 <a href="operations.html">SQL & procedures</a>
 <a href="native-metadata.html">Manifests &amp; retention</a>
 <a href="commit-map.html" aria-current="page">Commit map</a>
@@ -121,7 +122,7 @@ SELECT id FROM local.t.staged;</code></pre></details>
 <tr id="op-select">
 <th scope="row">SELECT a snapshot</th>
 <td class="basis"><a href="#cap-read">Native snapshot scan</a><p>Select the snapshot and plan its live data files. This also serves a time-travel SELECT after the ref or timestamp has been resolved.</p></td>
-<td class="conditional"><a href="#cap-old-deletes">Apply legacy deletes</a>, <a href="#cap-filter">Plan typed filters</a>, <a href="#cap-paths">Resolve table paths</a>, <a href="#cap-overlay">Detect leaf overlays</a><p>Legacy leaves with deletes, specialized filters, relative paths and column overlays each exercise different reader behavior.</p></td>
+<td class="conditional"><a href="#cap-orc">ORC lineage</a>, <a href="#cap-old-deletes">Apply legacy deletes</a>, <a href="#cap-filter">Plan typed filters</a>, <a href="#cap-paths">Resolve table paths</a>, <a href="#cap-overlay">Detect leaf overlays</a><p>Legacy leaves with deletes, specialized filters, relative paths and column overlays each exercise different reader behavior.</p></td>
 <td><code>--case history</code> <code>--case upgrade</code></td></tr>
 <tr id="op-insert">
 <th scope="row">INSERT INTO</th>
@@ -250,9 +251,9 @@ SELECT id FROM local.t.staged;</code></pre></details>
 <td>Flink checkpoint and Kafka committer tests in the <a href="review.html#native-verification">verification report</a>.</td></tr>
 <tr id="op-proof">
 <th scope="row">Reproduce the SQL proof</th>
-<td class="basis"><a href="#cap-native-proof">Native SQL scenarios</a><p>Two test-harness commits exercise the assembled branch. Select an individual case using --case. These are verification dependencies.</p></td>
+<td class="basis"><a href="#cap-native-proof">Native SQL scenarios</a>, <a href="#cap-interop">Cross-version reads</a>, <a href="#cap-row-tests">Row-level SQL tests</a><p>Run both versions against the same warehouse. Select an individual case using --case. These are verification dependencies.</p></td>
 <td class="conditional">—</td>
-<td><code>--case history</code> <code>--case partitions</code> <code>--case upgrade</code> <code>--case copy-on-write</code> <code>--case merge-on-read</code> <code>--case streaming</code> <code>--case import</code> <code>--case maintenance</code> <code>--case purge</code> <code>--case metadata-tables</code> <code>--case expiration</code> <code>--case adaptive-appends</code> <code>--case shared-vectors</code></td></tr>
+<td><a href="tutorial.html#lab">Two-runtime lab</a> · <code>--case history</code> <code>--case partitions</code> <code>--case upgrade</code> <code>--case copy-on-write</code> <code>--case merge-on-read</code> <code>--case streaming</code> <code>--case import</code> <code>--case maintenance</code> <code>--case purge</code> <code>--case metadata-tables</code> <code>--case expiration</code> <code>--case adaptive-appends</code> <code>--case shared-vectors</code></td></tr>
 </tbody></table></div>
 <p>For <code>rewrite_manifests</code>, native changelog replay, <code>cherrypick_snapshot</code> and <code>publish_changes</code>, see the <a href="operations.html">procedure-by-procedure support and limitations</a>. Automatic leaf compaction runs inside merge append. The <code>rewrite_manifests</code> SQL action still uses legacy manifest enumeration.</p>
 <h2 id="procedures">Find a stored procedure</h2>
@@ -465,6 +466,18 @@ SELECT id FROM local.t.staged;</code></pre></details>
 <th scope="row">Native SQL scenarios</th><td>Extend the runtime harness with metadata-table, adaptive-append, expiration and shared-vector cases.</td>
 <td class="depends"><a href="#cap-sql-proof">SQL runtime scenarios</a></td>
 <td class="patches">Verification<br><a href="review.html#patch-0c4fd68b6" title="Spark: Exercise native manifests, metadata tables and retention end to end"><code>0c4fd68b6</code></a></td></tr>
+<tr id="cap-interop" data-kind="Verification">
+<th scope="row">Cross-version reads</th><td>Reopen a warehouse with a second Spark version and compare historical and live rows, lineage and deletion vectors.</td>
+<td class="depends"><a href="#cap-native-proof">Native SQL scenarios</a></td>
+<td class="patches">Verification<br><a href="review.html#patch-076e7c890" title="Spark: Verify V4 tables across Spark runtimes"><code>076e7c890</code></a> · <a href="https://github.com/HonahX/iceberg/pull/50">#50</a></td></tr>
+<tr id="cap-row-tests" data-kind="Verification">
+<th scope="row">Row-level SQL tests</th><td>Run UPDATE, MERGE, DELETE and time travel in both Spark extension suites.</td>
+<td class="depends"><a href="#cap-change">File replacements</a></td>
+<td class="patches">Verification<br><a href="review.html#patch-f2d4d57b0" title="Spark: Exercise V4 row changes and time travel on Spark 3.5 and 4.0"><code>f2d4d57b0</code></a> · <a href="https://github.com/HonahX/iceberg/pull/51">#51</a></td></tr>
+<tr id="cap-orc" data-kind="Local">
+<th scope="row">ORC lineage</th><td>Use the row reader for lineage projections when ORC vectorization is enabled in Spark 3.5 or 4.0.</td>
+<td class="depends"><a href="#cap-read">Native snapshot scan</a></td>
+<td class="patches">Local<br><a href="review.html#patch-b9754c09a" title="Spark: Read ORC row lineage with the row reader in Spark 3.5 and 4.0"><code>b9754c09a</code></a> · <a href="https://github.com/HonahX/iceberg/pull/52">#52</a></td></tr>
 </tbody></table></div>
 <h3>Trace an operation in the code</h3>
 <p>The Spark catalog stages table creation and replacement. The batch writer chooses append or overwrite. The position-delta writer creates row deltas. Core chooses the snapshot scan and owns the native root changes. <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java">SparkCatalog</a> · <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java">SparkWrite</a> · <a href="../../spark/v4.1/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java">SparkPositionDeltaWrite</a> · <a href="../../core/src/main/java/org/apache/iceberg/DataTableScan.java">DataTableScan</a> · <a href="../../core/src/main/java/org/apache/iceberg/RootManifestChanges.java">RootManifestChanges</a></p>

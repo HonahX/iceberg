@@ -26,6 +26,7 @@
 </head>
 <body>
 <header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
+<a href="tutorial.html">3.5 &amp; 4.0 tutorial</a>
 <a href="operations.html">SQL & procedures</a>
 <a href="native-metadata.html">Manifests &amp; retention</a>
 <a href="commit-map.html">Commit map</a>
@@ -36,6 +37,8 @@
 <h1>Build, verify and review the local branch</h1>
 <p class="lead">Build the Spark 4.1 runtime from this checkout, then run SQL through a fresh SQLite-backed Iceberg catalog. The harness verifies the loaded JAR, queries physical table state independently and can retain the warehouse for inspection.</p>
 <div class="toc"><a href="#run">Build and run</a> <a href="#proof">What the tests prove</a> <a href="#results">Verified results</a> <a href="#commit-map">Commits by operation</a> <a href="#series">PR descriptions</a></div>
+<h2 id="cross-runtime">Spark 3.5 and 4.0</h2>
+<p>The <a href="tutorial.html#lab">two-runtime lab</a> reproduces the December 11 SQL runs on the fork. The earlier Spark 4.1 results below describe the original PoC.</p>
 <h2 id="run">Build the runtime and run Spark</h2>
 <p>Start at the repository root with JDK 21, uv, Python 3.11 or later and the Gradle wrapper. Use a local filesystem with space for Gradle, Spark and a small warehouse. Dependency resolution needs network access on a cold cache. The runtime and catalog run on the local machine. Use <code>/usr/libexec/java_home -v 21</code> to find the JDK on macOS.</p>
 <pre><code>./gradlew -DsparkVersions=4.1 -DflinkVersions= -DkafkaVersions= \
@@ -668,6 +671,52 @@ Test plan: Check that every local implementation commit has a reachable node and
 - Platform/Tool: OpenAI Codex
 - Human Oversight: [unknown - human to fill in]
 - Prompt Summary: Codex traced the dependencies, wrote the operation map, graph and tests, and checked the rendered guide.</pre></details>
+<details><summary>Spark: Verify V4 tables across Spark runtimes <small>· 076e7c890</small></summary><pre id="patch-076e7c890">Each Spark run previously created its own warehouse, so it could miss a reader that only understood its own writes. The SQL harness can now reopen the same SQLite-backed tables using a second Spark runtime. It checks the original and current snapshots, stable row IDs, recorded root lengths and the merge-on-read deletion vector. The reader opens SQLite in read-only mode.
+
+Related issue: https://github.com/apache/iceberg/issues/16694
+
+Test plan:
+
+- Run the 13 scenarios with Spark 3.5.10 and 4.0.5, then have each runtime reopen the other’s copy-on-write and merge-on-read tables.
+- Compare catalog and warehouse checksums before and after the reads.
+- Reject a missing catalog and conflicting work-directory or scenario arguments.
+
+---
+**AI Disclosure**
+- Model: GPT-6
+- Platform/Tool: OpenAI Codex
+- Human Oversight: [unknown - human to fill in]
+- Prompt Summary: Extend the V4 Spark SQL harness and its checks to verify cross-version reads and writes in the personal fork.</pre></details>
+<details><summary>Spark: Exercise V4 row changes and time travel on Spark 3.5 and 4.0 <small>· f2d4d57b0</small></summary><pre id="patch-f2d4d57b0">Spark 3.5 and 4.0 use different paths to carry row metadata through DML. Exercise both in their SQL extension suites so a change to either version cannot silently lose rows when a V4 writer replaces files or records deletion vectors. The test reads through a refreshed catalog and checks the previous snapshot alongside the current one.
+
+Related issue: https://github.com/apache/iceberg/issues/16694
+
+Test plan:
+
+- Run TestV4RowLevelOperations for copy-on-write and merge-on-read in both Spark modules.
+- After UPDATE, verify that only merge-on-read has a ranged delete file. After MERGE and DELETE, compare historical and current rows and validate the physical root lengths.
+
+---
+**AI Disclosure**
+- Model: GPT-6
+- Platform/Tool: OpenAI Codex
+- Human Oversight: [unknown - human to fill in]
+- Prompt Summary: Generate and verify SQL integration tests for native V4 writes and historical reads on Spark 3.5 and 4.0.</pre></details>
+<details><summary>Spark: Read ORC row lineage with the row reader in Spark 3.5 and 4.0 <small>· b9754c09a</small></summary><pre id="patch-b9754c09a">Spark's vectorized ORC reader treats row lineage as file constants. With vectorization enabled, a two-row V4 append can return the same row ID twice. Select the row reader when a query projects either lineage field, using Iceberg field IDs to detect the projection. The change covers Spark 3.5 and 4.0. A native vectorized lineage implementation remains tracked upstream.
+
+Related issue: https://github.com/apache/iceberg/issues/18543
+
+Test plan:
+
+- Create a V4 table, write two consecutive IDs to one data file, and select both lineage columns. Verify the per-row inherited IDs and snapshot sequence number against the committed snapshot.
+- Run the same SQL for Parquet, Avro and ORC on Spark 3.5 and 4.0. The baseline reproduces the duplicate on ORC.
+
+---
+**AI Disclosure**
+- Model: GPT-6
+- Platform/Tool: Codex
+- Human Oversight: [unknown - human to fill in]
+- Prompt Summary: Investigate ORC row lineage on Spark 3.5 and 4.0 and generate a narrow reader-selection fix and regression tests.</pre></details>
 </main>
 <footer>Local engineering guide for Spark 4.1.4 · December 1 source baseline <a href="https://github.com/apache/iceberg/commit/93b755334ef470ba52f1c474c736feb20a00b658">Apache Iceberg 93b755334</a> · December 1, 2026</footer>
 </body>

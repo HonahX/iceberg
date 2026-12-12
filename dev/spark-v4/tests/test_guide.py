@@ -139,6 +139,45 @@ def harness_cases():
 
 
 class TestGuide(unittest.TestCase):
+    def test_tutorial_covers_stack_and_both_runtimes(self):
+        path = GUIDE / "tutorial.html"
+        page = GuidePage(path)
+        fork = "https://github.com/HonahX/iceberg/"
+        for number in range(4, 53):
+            self.assertIn(f"{fork}pull/{number}", page.links)
+        for version, binary, pin in (
+            ("3.5", "2.12", "3.5.10"),
+            ("4.0", "2.13", "4.0.5"),
+        ):
+            self.assertIn(f"pyspark=={pin}", path.read_text())
+            self.assertIn(f"iceberg-spark-runtime-{version}_{binary}", path.read_text())
+            for name in (
+                "SparkBatch",
+                "SparkWrite",
+                "SparkPositionDeltaWrite",
+                "SparkTable",
+            ):
+                self.assertTrue(
+                    any(
+                        f"/spark/v{version}/" in url and f"/{name}.java#L" in url
+                        for url in page.links
+                    ),
+                    f"Missing {version} source for {name}",
+                )
+
+    def test_tutorial_source_ranges(self):
+        page = GuidePage(GUIDE / "tutorial.html")
+        sources = [url for url in page.links if "/blob/" in url]
+        self.assertTrue(sources)
+        for url in set(sources):
+            with self.subTest(url=url):
+                sha, path, start, end = re.fullmatch(
+                    r"https://github.com/HonahX/iceberg/blob/([a-f0-9]{40})/(.+)#L(\d+)-L(\d+)",
+                    url,
+                ).groups()
+                lines = git("show", f"{sha}:{path}").splitlines()
+                self.assertTrue(1 <= int(start) <= int(end) <= len(lines))
+
     def test_local_links_and_navigation(self):
         pages = {p: GuidePage(p) for p in GUIDE.glob("*.html")}
         self.assertIn(GUIDE / "index.html", pages)
@@ -230,6 +269,13 @@ class TestGuide(unittest.TestCase):
                 for link in rows[name].get(column, [])
                 if link.startswith("#cap-")
             }
+
+        # The graph renderer treats each link in these cells as a node ID.
+        targets = {"#" + node for node in capabilities}
+        for name in operations | capabilities:
+            for column in ("basis", "conditional", "depends"):
+                for link in rows[name].get(column, []):
+                    self.assertIn(link, targets, name)
 
         dependencies = {
             name: linked_capabilities(name, "depends") for name in capabilities

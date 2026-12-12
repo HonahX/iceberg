@@ -26,6 +26,7 @@
 </head>
 <body>
 <header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html" aria-current="page">Read & write</a>
+<a href="tutorial.html">3.5 &amp; 4.0 tutorial</a>
 <a href="operations.html">SQL & procedures</a>
 <a href="native-metadata.html">Manifests &amp; retention</a>
 <a href="commit-map.html">Commit map</a>
@@ -35,6 +36,7 @@
 <main>
 <h1>How Spark reads and writes Iceberg V4</h1>
 <p class="lead">Follow a row from Spark SQL to the data file that holds it, then follow a second reader back to that same row. The change in V4 is which metadata files describe the rows a query can see.</p>
+<p><a href="tutorial.html">Trace Spark 3.5 and 4.0 through the Java code</a> and run one engine against the other’s warehouse.</p>
 <div class="toc"><a href="#write">Write a row</a> <a href="#read">Read a snapshot</a> <a href="#change">Change a row</a> <a href="review.html#run">Run the local example</a> <a href="commit-map.html">Find the commits for a Spark operation</a></div>
 <h2 id="write">Write a row</h2>
 <p>A table name points to a catalog entry. The catalog stores the location of the table’s current metadata. A snapshot identifies one committed version of the data and the deletes that apply to it. A manifest records which files belong to it. Rows themselves live in data files.</p>

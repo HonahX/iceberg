@@ -1,0 +1,296 @@
+<!doctype html>
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Spark 3.5 and 4.0 tutorial · Iceberg V4 on Spark</title>
+  <link rel="stylesheet" href="guide.css">
+  <link rel="stylesheet" href="tutorial.css">
+  <script src="tutorial.js" defer></script>
+</head>
+<body>
+<header><div class="bar"><strong>Iceberg V4 on Spark</strong><nav aria-label="Guide"><a href="index.html">Read & write</a>
+<a href="tutorial.html" aria-current="page">3.5 &amp; 4.0 tutorial</a>
+<a href="operations.html">SQL & procedures</a>
+<a href="native-metadata.html">Manifests &amp; retention</a>
+<a href="commit-map.html">Commit map</a>
+<a href="community.html">Specification & community</a>
+<a href="review.html">Build & review</a>
+</nav></div></header>
+<main>
+<div class="intro">
+  <div>
+    <p class="eyebrow">SPARK SQL &nbsp; / &nbsp; JAVA SDK &nbsp; / &nbsp; V4</p>
+    <h1>One row through Iceberg V4</h1>
+  </div>
+  <label class="engine" hidden>Source version
+    <select id="engine"><option value="3.5">Spark 3.5.10</option><option value="4.0">Spark 4.0.5</option></select>
+  </label>
+</div>
+<p class="lead">Follow order 2 from a SQL statement to the files on disk. Switch operations to see which parts Spark runs and which parts the Iceberg SDK handles.</p>
+<div class="toc"><a href="#setup">Create</a><a href="#read">Read path</a><a href="#write">Write path</a><a href="#update">Update a row</a><a href="#lab">Run both versions</a><a href="#changes">PR guide</a><a href="#limits">Known gaps</a></div>
+<figure class="explorer">
+  <figcaption>SQL → CODE &nbsp; / &nbsp; Choose a query, then follow a step to its implementation.</figcaption>
+  <div class="switches" role="group" aria-label="Query path" hidden>
+    <button data-path="select" aria-pressed="true">SELECT</button>
+    <button data-path="insert" aria-pressed="false">INSERT</button>
+    <button data-path="cow" aria-pressed="false">UPDATE · Copy-on-write</button>
+    <button data-path="mor" aria-pressed="false">UPDATE · Merge-on-read</button>
+  </div>
+  <div aria-live="polite">
+    <pre id="query"><code>SELECT id, state, _row_id FROM local.db.orders WHERE id = 2;</code></pre>
+    <ol class="flow">
+      <li><a href="#load"><small>01 / Driver</small><b>SparkCatalog</b>Find the table</a></li>
+      <li><a href="#plan"><small>02 / Spark adapter</small><b>SparkScanBuilder</b>Push the filter</a></li>
+      <li><a href="#files"><small>03 / Iceberg Core</small><b>FilePlanner</b>Pair files and deletes</a></li>
+      <li><a href="#rows"><small>04 / Executors</small><b>RowDataReader</b>Read the live rows</a></li>
+    </ol>
+    <p id="outcome">This example follows the row reader from a committed snapshot. After the example insert, order 2 is pending.</p>
+    <p id="version-note" class="eyebrow" hidden></p>
+  </div>
+</figure>
+<noscript>All paths are described below. Links to each Spark method appear in order, first 3.5 and then 4.0.</noscript>
+<div class="chapter" id="setup">
+  <div><span class="eyebrow">00 / SETUP</span><h2>Create the table</h2></div>
+  <div>
+    <p>Start in a Spark session with the Iceberg extensions and a JDBC catalog named <code>local</code>. The <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/dev/spark-v4-e2e.py#L772-L801"><code>session setup</code></a> in <a href="https://github.com/HonahX/iceberg/pull/50">#50</a> shows the configuration. The <a href="#lab">lab</a> sets this up automatically with a separate test dataset.</p>
+    <pre><code>CREATE NAMESPACE IF NOT EXISTS local.db;
+CREATE TABLE local.db.orders (id BIGINT, state STRING)
+USING iceberg TBLPROPERTIES ('format-version' = '4');</code></pre>
+    <ul>
+      <li><strong>Spark</strong> parses SQL. Its DataSource V2 interface asks <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java#L254-L291"><code>SparkCatalog</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java#L255-L292"><code>SparkCatalog</code></a> to create the table. A staged create lets CTAS publish a definition with its first data.</li>
+      <li><strong>The catalog</strong> stores a pointer to table metadata. An empty table has a schema and properties. Its first insert will create the first snapshot, a committed version of the table.</li>
+    </ul>
+    <pre><code>INSERT INTO local.db.orders VALUES
+  (1, 'paid'), (2, 'pending');</code></pre>
+    <p>Read the inserted row below, or <a href="#write">jump to how the insert committed</a>. A business key like <code>id = 2</code> and Iceberg’s system column <code>_row_id</code> serve different purposes. The latter tracks the same row across updates.</p>
+  </div>
+</div>
+<section id="read">
+<span class="eyebrow">01 / READ</span>
+<h2>How does SELECT find one row?</h2>
+<pre><code>SELECT id, state, _row_id FROM local.db.orders WHERE id = 2;</code></pre>
+<p>A snapshot points to a <strong>root manifest</strong>, a Parquet file describing the table’s contents. A small append can fit directly in the root. As the table grows, a root can also reference a <strong>leaf manifest</strong> containing more file entries.</p>
+<figure class="tree">
+<figcaption>A later snapshot can mix direct entries and leaves. Arrows follow references. The gold path supplies deletes.</figcaption>
+<svg viewBox="0 0 990 296" role="img" aria-labelledby="tree-title tree-desc">
+  <title id="tree-title">From catalog to visible records</title>
+  <desc id="tree-desc">A catalog points to metadata. A snapshot references a root with a direct data entry and a leaf. The leaf points to a second file with a deletion vector. Executors combine data with the vector to skip a deleted position.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6Z" fill="#47756c"/></marker>
+    <marker id="gold" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6Z" fill="#a26614"/></marker>
+  </defs>
+  <g fill="none" stroke="#47756c" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M159 107H194"/><path d="M360 107H395"/>
+    <path d="M558 89H580V42H612"/><path d="M558 126H580V163H612"/>
+    <path d="M775 163H806"/><path d="M891 131V76"/>
+  </g>
+  <g transform="translate(4,75)"><rect width="155" height="64"/><text x="13" y="26">JDBC catalog</text><text x="13" y="47">table → location</text></g>
+  <g transform="translate(195,75)"><rect width="165" height="64"/><text x="13" y="26">Metadata JSON</text><text x="13" y="47">current snapshot</text></g>
+  <g transform="translate(396,75)"><rect class="native" width="162" height="64"/><text x="13" y="26">Root manifest</text><text x="13" y="47">files + leaves</text></g>
+  <g transform="translate(613,10)"><rect width="162" height="64"/><text x="13" y="26">Data file A</text><text x="13" y="47">direct entry</text></g>
+  <g transform="translate(613,131)"><rect class="native" width="162" height="64"/><text x="13" y="26">Leaf manifest</text><text x="13" y="47">file + DV reference</text></g>
+  <g transform="translate(807,131)"><rect width="168" height="64"/><text x="13" y="26">Data file B</text><text x="13" y="47">positions 0, 1, 2</text></g>
+  <g transform="translate(807,10)"><rect width="168" height="64"/><text x="13" y="26">Live rows of B</text><text x="13" y="47">positions 0 and 2</text></g>
+  <g transform="translate(613,227)"><rect class="mask" width="162" height="63"/><text x="13" y="26">Puffin range</text><text x="13" y="47">delete position 1</text></g>
+  <path d="M694 195V226 M775 258H891V196" stroke="#a26614" stroke-width="2" stroke-dasharray="5 3" fill="none" marker-end="url(#gold)"/>
+  <text x="4" y="253">A deletion vector (DV) marks positions inside one data file.</text>
+  <text x="4" y="276">Several vectors can share a Puffin file at different byte offsets.</text>
+</svg>
+</figure>
+<ol class="steps">
+  <li id="load"><h3>Resolve the table and snapshot</h3>
+    <ul><li><a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java#L898-L910"><code>SparkCatalog.load</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/SparkCatalog.java#L898-L910"><code>SparkCatalog.load</code></a> wraps the Iceberg table for Spark. <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/jdbc/JdbcTableOperations.java#L72-L103"><code>JdbcTableOperations.doRefresh</code></a> looks up its metadata location.</li>
+    <li><a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java#L291-L305"><code>SparkTable.newScanBuilder</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java#L333-L347"><code>SparkTable.newScanBuilder</code></a> starts a scan. A <code>VERSION AS OF</code> query selects a historical snapshot. The default uses the current one.</li></ul></li>
+  <li id="plan"><h3>Turn SQL into a scan</h3>
+    <ul><li><a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkScanBuilder.java#L469-L504"><code>SparkScanBuilder</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkScanBuilder.java#L469-L504"><code>SparkScanBuilder</code></a> passes projections and compatible filters to Iceberg. File statistics can exclude an entire file. Spark can still check individual rows.</li>
+    <li><a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/BaseTable.java#L102-L109"><code>BaseTable.allowDistributedPlanning</code></a> disables Spark’s distributed manifest planning for V4. <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/DataTableScan.java#L65-L84"><code>DataTableScan.doPlanFiles</code></a> chooses the planner by snapshot layout. A pre-upgrade snapshot can still use a manifest list. <a href="https://github.com/apache/iceberg/pull/18884">Apache #18884</a> · <a href="https://github.com/HonahX/iceberg/pull/4">#4</a> · <a href="https://github.com/HonahX/iceberg/pull/6">#6</a></li></ul></li>
+  <li id="files"><h3>Build a file task with the right deletes</h3>
+    <ul><li><a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/RootManifestFile.java#L35-L49"><code>RootManifestFile.from</code></a> resolves the path against the table location. <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/FilePlanner.java#L163-L222"><code>FilePlanner.planFiles</code></a> reads direct entries and follows leaves. <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/FilePlanner.java#L246-L253"><code>Leaf dispatch</code></a> handles older Avro manifests after an upgrade. <a href="https://github.com/HonahX/iceberg/pull/12">#12</a> · <a href="https://github.com/HonahX/iceberg/pull/20">#20</a> · <a href="https://github.com/HonahX/iceberg/pull/27">#27</a></li>
+    <li><a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/FilePlanner.java#L278-L295"><code>Delete attachment</code></a> pairs each file with applicable deletes. A leaf mask hides a retired <em>manifest entry</em>. A data DV hides a <em>row position</em>. Confusing the two can hide an entire file. <a href="https://github.com/apache/iceberg/pull/18248">Apache #18248</a> · <a href="https://github.com/HonahX/iceberg/pull/33">#33</a></li></ul></li>
+  <li id="rows"><h3>Read the surviving rows on executors</h3>
+    <ul><li><a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkBatch.java#L87-L112"><code>SparkBatch</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkBatch.java#L87-L112"><code>SparkBatch</code></a> assigns groups of tasks to input partitions. On the row path, <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/RowDataReader.java#L95-L109"><code>RowDataReader.open</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/RowDataReader.java#L95-L109"><code>RowDataReader.open</code></a> applies deletes. <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/data/src/main/java/org/apache/iceberg/data/BaseDeleteLoader.java#L160-L186"><code>BaseDeleteLoader.readDV</code></a> decodes the referenced Puffin range.</li>
+    <li>With ORC vectorization enabled, two inherited row IDs came back as <code>0, 0</code>. <a href="https://github.com/HonahX/iceberg/pull/52">#52</a> changes <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkBatch.java#L178-L193"><code>useOrcBatchReads</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkBatch.java#L180-L195"><code>useOrcBatchReads</code></a> so either lineage column selects the row reader. In our two-row check both engines returned <code>0, 1</code>. An ordinary <code>SELECT id</code> stayed columnar.</li></ul></li>
+</ol>
+</section>
+<section id="write">
+<span class="eyebrow">02 / WRITE</span>
+<h2>When does INSERT become visible?</h2>
+<p>Spark tasks can finish writing files while other readers still see the previous snapshot. The driver gathers the task results. Iceberg builds the next snapshot and asks the catalog to publish it.</p>
+<figure class="sequence">
+  <figcaption>Commit order · Each arrow carries a different result.</figcaption>
+  <ol class="flow">
+    <li><a href="#tasks"><small>Executors</small><b>TaskCommit</b>Data file descriptors</a></li>
+    <li><a href="#append"><small>Driver</small><b>MergeAppend</b>Added files</a></li>
+    <li><a href="#root"><small>Iceberg Core</small><b>RootManifestProducer</b>Root path and length</a></li>
+    <li><a href="#publish"><small>Catalog</small><b>doCommit</b>New metadata pointer</a></li>
+  </ol>
+</figure>
+<ol class="steps">
+  <li id="tasks"><h3>Choose a writer and close the files</h3>
+    <ul><li><a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java#L307-L321"><code>SparkTable.newWriteBuilder</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java#L349-L363"><code>SparkTable.newWriteBuilder</code></a> starts the write. <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkWriteBuilder.java#L150-L163"><code>SparkWriteBuilder.toBatch</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkWriteBuilder.java#L158-L171"><code>SparkWriteBuilder.toBatch</code></a> chooses append, filtered overwrite, dynamic partition replacement or a copy-on-write operation.</li>
+    <li>Each executor writes rows to storage. <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java#L767-L774"><code>SparkWrite</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java#L802-L809"><code>SparkWrite</code></a> closes the writer and sends file descriptors back to the driver. The payload includes locations and file metrics.</li></ul></li>
+  <li id="append"><h3>Choose how much existing metadata to rewrite</h3>
+    <ul><li>For batch SQL, <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java#L296-L308"><code>BatchAppend.commit</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java#L320-L332"><code>BatchAppend.commit</code></a> calls <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/BaseTable.java#L214-L221"><code>table.newAppend()</code></a>. That selects <code>MergeAppend</code>. The original <a href="https://github.com/apache/iceberg/pull/19030">Apache #19030</a> supports a simple append. The fork adds spill to native leaves <a href="https://github.com/HonahX/iceberg/pull/30">#30</a> and compaction of eligible small leaves <a href="https://github.com/HonahX/iceberg/pull/31">#31</a>.</li>
+    <li>For <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java#L598-L613"><code>streaming epochs</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java#L622-L637"><code>streaming epochs</code></a>, setting <code>use-merge-append-for-streaming=false</code> selects <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/FastAppend.java#L150-L169"><code>FastAppend</code></a>. It can carry existing leaves forward without compacting them. A retired entry must stay masked in later snapshots. <a href="https://github.com/HonahX/iceberg/pull/13">#13</a> · <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/dev/spark-v4-e2e.py#L670-L750"><code>Adaptive append test</code></a></li></ul></li>
+  <li id="root"><h3>Build the next root</h3>
+    <ul><li><a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/SnapshotProducer.java#L399-L419"><code>SnapshotProducer.apply</code></a> refreshes the base and validates the operation. <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/MergingSnapshotProducer.java#L1074-L1113"><code>MergingSnapshotProducer</code></a> supplies the file changes to <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/RootManifestProducer.java#L83-L132"><code>RootManifestProducer</code></a>. It can reuse leaves from the previous snapshot and write new entries. <a href="https://github.com/HonahX/iceberg/pull/11">#11</a> · <a href="https://github.com/HonahX/iceberg/pull/12">#12</a> · <a href="https://github.com/HonahX/iceberg/pull/19">#19</a></li>
+    <li><a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/SnapshotParser.java#L83-L96"><code>SnapshotParser</code></a> persists the root location and byte length. A later scan can open the root without first asking storage for its size.</li></ul></li>
+  <li id="publish"><h3>Publish with a conditional update</h3>
+    <ul><li><a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/SnapshotProducer.java#L599-L649"><code>SnapshotProducer.commit</code></a> updates the target reference or stages the snapshot. <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/jdbc/JdbcTableOperations.java#L106-L123"><code>JdbcTableOperations</code></a> writes the metadata JSON.</li>
+    <li>The <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/jdbc/JdbcTableOperations.java#L149-L165"><code>JDBC update</code></a> checks the previous metadata location. If another writer already moved it, this attempt fails. A retry must validate against the new base. A fresh reader can see the new snapshot once publication succeeds. <a href="https://github.com/HonahX/iceberg/pull/19">#19</a></li></ul></li>
+</ol>
+</section>
+<section id="update">
+<span class="eyebrow">03 / ROW CHANGES</span>
+<h2>What changes when order 2 ships?</h2>
+<pre><code>ALTER TABLE local.db.orders SET TBLPROPERTIES
+  ('write.update.mode' = 'merge-on-read');
+UPDATE local.db.orders SET state = 'shipped' WHERE id = 2;</code></pre>
+<p>Try each mode on a fresh copy of the example table. <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkRowLevelOperationBuilder.java#L63-L90"><code>SparkRowLevelOperationBuilder</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkRowLevelOperationBuilder.java#L63-L90"><code>SparkRowLevelOperationBuilder</code></a> chooses a strategy for each command. <code>DELETE</code> and <code>MERGE</code> have their own mode properties. A whole-file delete may take the shorter <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java#L408-L432"><code>deleteWhere</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkTable.java#L450-L474"><code>deleteWhere</code></a> path.</p>
+<div class="compare">
+  <article id="cow">
+    <h3>Copy-on-write</h3>
+    <p>Rewrite the affected file. The next read can use the replacement directly.</p>
+    <div class="records"><s>A &nbsp; 1 paid · 2 pending</s><strong>B &nbsp; 1 paid · 2 shipped</strong></div>
+    <ul><li><a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java#L435-L453"><code>SparkWrite</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkWrite.java#L459-L477"><code>SparkWrite</code></a> passes removed files, obsolete vectors and replacement files to <code>OverwriteFiles</code>.</li>
+    <li>Core checks for conflicting file changes before publishing. Older snapshots can still read A. <a href="https://github.com/HonahX/iceberg/pull/11">#11</a> · <a href="https://github.com/HonahX/iceberg/pull/19">#19</a></li></ul>
+  </article>
+  <article id="mor">
+    <h3>Merge-on-read</h3>
+    <p>Keep the original data. A reader must skip the old row and read the new one.</p>
+    <div class="records"><span>A &nbsp; 1 paid · <s>2 pending</s> &nbsp; DV [1]</span><strong>B &nbsp; 2 shipped</strong></div>
+    <ul><li><a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java#L210-L245"><code>SparkPositionDeltaWrite</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java#L233-L268"><code>SparkPositionDeltaWrite</code></a> builds a <code>RowDelta</code>. The <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java#L507-L523"><code>Puffin writer path</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java#L542-L558"><code>Puffin writer path</code></a> records the deleted position.</li>
+    <li><a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/RootManifestChanges.java#L145-L176"><code>RootManifestChanges</code></a> retires the old file entry and attaches the updated DV to its replacement. The original data bytes remain. <a href="https://github.com/HonahX/iceberg/pull/33">#33</a> · <a href="https://github.com/HonahX/iceberg/pull/34">#34</a></li></ul>
+  </article>
+</div>
+<p>The example assumes both input rows share file A in the order shown. Position 1 means its second row. A DV stores positions, so sorting or splitting the input changes the example positions.</p>
+<h3 id="lineage">Where the Spark versions differ</h3>
+<ul>
+  <li><strong>3.5</strong> uses <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark-extensions/src/main/scala/org/apache/iceberg/spark/extensions/IcebergSparkSessionExtensions.scala#L40-L49"><code>IcebergSparkSessionExtensions</code></a> to inject rules that preserve lineage through UPDATE and MERGE.</li>
+  <li><strong>4.0</strong> supplies metadata to the <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkPositionDeltaWrite.java#L764-L809"><code>delta writer</code></a>. The writer carries identity into the replacement row.</li>
+  <li><strong>Both</strong> use the same root writer. The <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark-extensions/src/test/java/org/apache/iceberg/spark/extensions/TestV4RowLevelOperations.java#L50-L100"><code>extension suite</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark-extensions/src/test/java/org/apache/iceberg/spark/extensions/TestV4RowLevelOperations.java#L50-L100"><code>extension suite</code></a> checks both modes <a href="https://github.com/HonahX/iceberg/pull/51">#51</a>. The <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/dev/spark-v4-e2e.py#L219-L249"><code>runtime assertions</code></a> verify that updated rows keep their original IDs while a newly inserted row gets a fresh ID <a href="https://github.com/HonahX/iceberg/pull/50">#50</a>.</li>
+</ul>
+<pre><code>SELECT id, state, _row_id FROM local.db.orders ORDER BY id;
+-- After the update, order 2 is shipped and keeps its row ID.
+SELECT snapshot_id, operation FROM local.db.orders.snapshots
+ORDER BY committed_at;</code></pre>
+<p>Use the first snapshot ID with <code>VERSION AS OF</code> to see the pending order again. For static and dynamic overwrite, follow the <a href="commit-map.html#op-static">overwrite dependencies</a>. For the metadata tables, see <a href="native-metadata.html">how to inspect a root</a>.</p>
+</section>
+<section id="lab">
+<span class="eyebrow">04 / LOCAL LAB</span>
+<h2>Can the other engine read the result?</h2>
+<p>Run from the fork checkout with JDK 21, uv and two unused work directories. The Gradle test resolves the pinned SQLite JDBC driver. The commands use PySpark’s Scala binary version for each JAR. Run the script through <code>python</code> inside uv to override its default Spark 4.1 environment.</p>
+<pre><code>./gradlew -DsparkVersions=3.5,4.0 -DscalaVersion=2.12 -DflinkVersions= -DkafkaVersions= \
+  :iceberg-spark:iceberg-spark-runtime-3.5_2.12:shadowJar \
+  :iceberg-spark:iceberg-spark-runtime-4.0_2.13:shadowJar \
+  :iceberg-core:test --tests org.apache.iceberg.TestV4FileChanges
+
+run35() {
+  uv run --python 3.11 --with pyspark==3.5.10 python dev/spark-v4-e2e.py \
+    spark/v3.5/spark-runtime/build/libs/iceberg-spark-runtime-3.5_2.12-*.jar "$@"
+}
+run40() {
+  uv run --python 3.11 --with pyspark==4.0.5 python dev/spark-v4-e2e.py \
+    spark/v4.0/spark-runtime/build/libs/iceberg-spark-runtime-4.0_2.13-*.jar "$@"
+}
+run35 --work-dir build/v4-35
+run40 --work-dir build/v4-40
+run35 --read-from build/v4-40
+run40 --read-from build/v4-35</code></pre>
+<p>Match each glob to exactly one shaded JAR. The <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/dev/spark-v4-e2e.py#L772-L815"><code>harness</code></a> prints the Spark version and the SHA-256 of the runtime. Each write run creates new tables, including <code>local.db.cow</code> and <code>local.db.mor</code>. The second engine reopens the existing SQLite catalog in read-only mode.</p>
+<h3>Results at <a href="https://github.com/HonahX/iceberg/commit/b9754c09a3e3ce84723e195554000b14f4665a7f">b9754c09a</a> · December 11, 2026</h3>
+<div class="scroll"><table>
+<thead><tr><th>Runtime</th><th>Own warehouse</th><th>Other warehouse</th><th>JUnit scan + DML</th></tr></thead>
+<tbody>
+<tr><td>3.5.10 · Scala 2.12</td><td>13 / 13 passed</td><td>Both 4.0 tables passed</td><td>95 / 95 passed</td></tr>
+<tr><td>4.0.5 · Scala 2.13</td><td>13 / 13 passed</td><td>Both 3.5 tables passed</td><td>95 / 95 passed</td></tr>
+</tbody></table></div>
+<ul>
+  <li>Each full run covers SQL changes, schema and history, import, partition writes, upgrade, streaming, maintenance, purge, metadata tables, expiration, adaptive appends and shared Puffin ranges. <a href="commit-map.html#op-proof">Case names</a></li>
+  <li>Cross-reads check live and historical rows, row IDs, actual root size and the merge-on-read DV. Catalog and warehouse checksums stayed unchanged. The two directions test reading existing tables. Concurrent writers are a separate case.</li>
+  <li>Spark 3.5 with Scala 2.13 also passed the two row-operation tests and three lineage format cases. The packaged 3.5 run uses Scala 2.12.</li>
+</ul>
+</section>
+<section id="changes">
+<span class="eyebrow">05 / CODE REVIEW</span>
+<h2>Which PRs make this work?</h2>
+<p>Start with the Apache changes that enabled a direct insert and scan. The numbered fork links below cover the entire implementation stack through <a href="https://github.com/HonahX/iceberg/pull/52">#52</a>. Pick a workflow to see why each change matters, or open the <a href="commit-map.html#explore">interactive dependency graph</a> to trace prerequisites.</p>
+<details open><summary>Apache foundations · first write and first read</summary>
+<ul>
+<li><a href="https://github.com/apache/iceberg/pull/18984">Apache #18984</a> writes V4 manifest records. <a href="https://github.com/apache/iceberg/pull/19030">Apache #19030</a> uses that writer for simple batch appends into a root.</li>
+<li><a href="https://github.com/apache/iceberg/pull/16958">Apache #16958</a> reads manifest records. <a href="https://github.com/apache/iceberg/pull/18248">Apache #18248</a> respects retired positions within a leaf.</li>
+<li><a href="https://github.com/apache/iceberg/pull/17541">Apache #17541</a> turns entries into scan tasks. <a href="https://github.com/apache/iceberg/pull/18884">Apache #18884</a> routes a native snapshot through that planner.</li>
+</ul></details>
+<details><summary>Read older tables and filter safely</summary>
+<ul>
+<li><a href="https://github.com/HonahX/iceberg/pull/4">#4</a> reads pre-V4 data manifests under a new root. <a href="https://github.com/HonahX/iceberg/pull/6">#6</a> attaches carried deletes so previously deleted rows stay hidden. <a href="https://github.com/HonahX/iceberg/pull/27">#27</a> handles inline V1 manifests and missing counts.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/20">#20</a> resolves table-relative paths consistently. <a href="https://github.com/HonahX/iceberg/pull/18">#18</a> rejects unsupported leaf overlays before they yield incomplete rows.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/21">#21</a> keeps candidate files when a struct parent is absent during a <code>notNaN</code> filter. <a href="https://github.com/HonahX/iceberg/pull/25">#25</a> projects geospatial bounds by coordinate ID.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/22">#22</a> finds additions between snapshots. <a href="https://github.com/HonahX/iceberg/pull/23">#23</a> lets <a data-engine="3.5" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v3.5/spark/src/main/java/org/apache/iceberg/spark/source/SparkMicroBatchStream.java#L144-L161"><code>SparkMicroBatchStream</code></a> <a data-engine="4.0" href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/spark/v4.0/spark/src/main/java/org/apache/iceberg/spark/source/SparkMicroBatchStream.java#L144-L161"><code>SparkMicroBatchStream</code></a> use <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/MicroBatches.java#L219-L237"><code>MicroBatches</code></a> to resume at a deterministic offset.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/52">#52</a> protects ORC lineage reads on the two Spark versions. <a href="#rows">See the failing example</a>.</li>
+</ul></details>
+<details><summary>Create and evolve a table without losing metadata</summary>
+<ul>
+<li><a href="https://github.com/HonahX/iceberg/pull/5">#5</a> preserves constraints and snapshot validation status. <a href="https://github.com/HonahX/iceberg/pull/9">#9</a> carries identifier keys through upgrade and guards constrained writes. <a href="https://github.com/HonahX/iceberg/pull/24">#24</a> checks constraint references when the schema changes.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/10">#10</a> keeps stats-only definitions across metadata commits. <a href="https://github.com/HonahX/iceberg/pull/16">#16</a> rejects expression defaults before trying to parse them as literal structs.</li>
+</ul></details>
+<details><summary>Append, replace and import files</summary>
+<ul>
+<li><a href="https://github.com/HonahX/iceberg/pull/7">#7</a> retains empty files while carrying metadata forward. <a href="https://github.com/HonahX/iceberg/pull/11">#11</a> implements file replacement and DV changes. <a href="https://github.com/HonahX/iceberg/pull/19">#19</a> checks concurrent changes between roots.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/12">#12</a> records native leaf format and spec. <a href="https://github.com/HonahX/iceberg/pull/13">#13</a> routes fast appends through the root writer. <a href="https://github.com/HonahX/iceberg/pull/14">#14</a> imports existing files through the append API.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/30">#30</a> moves entries into leaves as metadata grows. <a href="https://github.com/HonahX/iceberg/pull/31">#31</a> lets merge append compact eligible small leaves. <a href="https://github.com/HonahX/iceberg/pull/32">#32</a> validates externally supplied leaves and counts attached deletes. <a href="https://github.com/HonahX/iceberg/pull/45">#45</a> binds those checks to the validated table location.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/33">#33</a> rolls live vector updates into leaves. <a href="https://github.com/HonahX/iceberg/pull/34">#34</a> keeps colocated vectors attached when adding a file.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/15">#15</a> stages checkpoint descriptors for Flink. That branch of the stack is independent of Spark SQL.</li>
+</ul></details>
+<details><summary>Inspect snapshots, manifests and partitions</summary>
+<ul>
+<li><a href="https://github.com/HonahX/iceberg/pull/8">#8</a> exposes the snapshot root. <a href="https://github.com/HonahX/iceberg/pull/38">#38</a> enumerates tracked entries and <a href="https://github.com/HonahX/iceberg/pull/39">#39</a> uses them for file and entry tables.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/40">#40</a> exposes roots and leaves. <a href="https://github.com/HonahX/iceberg/pull/41">#41</a> aggregates partitions. <a href="https://github.com/HonahX/iceberg/pull/42">#42</a> makes position deletes queryable. <a href="https://github.com/HonahX/iceberg/pull/43">#43</a> decodes typed metrics.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/44">#44</a> validates content metadata across schema and manifest changes. <a href="native-metadata.html">Inspect the on-disk examples</a>.</li>
+</ul></details>
+<details><summary>Expire snapshots and reclaim storage</summary>
+<ul>
+<li><a href="https://github.com/HonahX/iceberg/pull/17">#17</a> resolves relative paths during commit cleanup. <a href="https://github.com/HonahX/iceberg/pull/26">#26</a> follows V4 references for table purge.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/35">#35</a> computes which files remain reachable after expiration. <a href="https://github.com/HonahX/iceberg/pull/36">#36</a> applies that logic in Spark. <a href="https://github.com/HonahX/iceberg/pull/37">#37</a> protects native content during orphan cleanup.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/46">#46</a> retains partition specs needed to interpret terminal entries, even after historical snapshots expire.</li>
+</ul></details>
+<details><summary>Test the engines and review the design</summary>
+<ul>
+<li><a href="https://github.com/HonahX/iceberg/pull/28">#28</a> introduces the packaged SQL harness. <a href="https://github.com/HonahX/iceberg/pull/47">#47</a> extends it to advanced manifests, metadata tables and expiration. <a href="https://github.com/HonahX/iceberg/pull/50">#50</a> proves that each engine can reopen the other’s writes.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/51">#51</a> exercises both update modes in the Spark 3.5 and 4.0 extension suites. <a href="https://github.com/HonahX/iceberg/pull/52">#52</a> adds the ORC regression alongside the reader fix.</li>
+<li><a href="https://github.com/HonahX/iceberg/pull/29">#29</a> explains the original SQL flow. <a href="https://github.com/HonahX/iceberg/pull/48">#48</a> traces native maintenance. <a href="https://github.com/HonahX/iceberg/pull/49">#49</a> maps operations to commits. The <a href="review.html#series">review drafts</a> include the test plan for each implementation change.</li>
+</ul></details>
+</section>
+<section id="limits">
+<span class="eyebrow">06 / BOUNDARIES</span>
+<h2>What still needs work?</h2>
+<ul>
+<li><strong>REST catalog integration.</strong> The tests here use SQLite via JDBC. To evaluate a proposed V2 <code>loadTable</code> endpoint, rerun the two-engine test against the server. Check endpoint negotiation, snapshot materialization, credentials and the actual commit and refresh requests. A successful local root read only exercises the SDK side of that contract.</li>
+<li><strong>Native cherry-pick.</strong> <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/CherryPickOperation.java#L70-L100"><code>CherryPickOperation</code></a> uses <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/SnapshotChanges.java#L124-L140"><code>SnapshotChanges</code></a>, which still asks for legacy data manifests. <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/BaseSnapshot.java#L231-L240"><code>BaseSnapshot</code></a> guards that API for native roots. The working streaming append path does not establish support for arbitrary snapshot replay.</li>
+<li><strong>Optional V4 features.</strong> <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/RootManifestFile.java#L35-L39"><code>Encrypted roots</code></a> and <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/FilePlanner.java#L174-L183"><code>column overlays</code></a> have explicit guards. Check <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/SnapshotProducer.java#L405-L412"><code>stats-only definitions</code></a> and <a href="https://github.com/HonahX/iceberg/blob/b9754c09a3e3ce84723e195554000b14f4665a7f/core/src/main/java/org/apache/iceberg/SnapshotProducer.java#L465-L486"><code>constraint enforcement</code></a> before assuming that a readable table also accepts a write.</li>
+</ul>
+<p>See <a href="operations.html">SQL and stored procedures</a> for the wider operation inventory and <a href="community.html">the specification timeline</a> for design history.</p>
+</section>
+</main>
+<footer>Iceberg V4 on Spark · Personal fork experiment · <a href="https://github.com/HonahX/iceberg/pull/52">Tested code</a> · <a href="#setup">Back to the example</a></footer>
+</body>
+</html>
