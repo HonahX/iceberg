@@ -18,6 +18,8 @@
  */
 package org.apache.iceberg;
 
+import java.util.Objects;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.LocationProvider;
 
@@ -30,6 +32,8 @@ public class StaticTableOperations implements TableOperations {
   private TableMetadata staticMetadata;
   private final String metadataFileLocation;
   private final FileIO io;
+  private final String expectedUuid;
+  private final String tableLocation;
   private final LocationProvider locationProvider;
 
   /** Creates a StaticTableOperations tied to a specific static version of the TableMetadata */
@@ -39,9 +43,20 @@ public class StaticTableOperations implements TableOperations {
 
   public StaticTableOperations(
       String metadataFileLocation, FileIO io, LocationProvider locationProvider) {
+    this(metadataFileLocation, io, locationProvider, null, null);
+  }
+
+  StaticTableOperations(
+      String metadataFileLocation,
+      FileIO io,
+      LocationProvider locationProvider,
+      String expectedUuid,
+      String tableLocation) {
     this.io = io;
     this.metadataFileLocation = metadataFileLocation;
     this.locationProvider = locationProvider;
+    this.expectedUuid = expectedUuid;
+    this.tableLocation = tableLocation;
   }
 
   public StaticTableOperations(TableMetadata staticMetadata, FileIO io) {
@@ -50,16 +65,32 @@ public class StaticTableOperations implements TableOperations {
 
   public StaticTableOperations(
       TableMetadata staticMetadata, FileIO io, LocationProvider locationProvider) {
+    this(staticMetadata.metadataFileLocation(), io, locationProvider);
     this.staticMetadata = staticMetadata;
-    this.metadataFileLocation = staticMetadata.metadataFileLocation();
-    this.io = io;
-    this.locationProvider = locationProvider;
   }
 
   @Override
   public TableMetadata current() {
     if (staticMetadata == null) {
-      staticMetadata = TableMetadataParser.read(io, metadataFileLocation);
+      TableMetadata metadata =
+          TableMetadataParser.read(
+              io.newInputFile(metadataFileLocation), expectedUuid != null ? tableLocation : null);
+      if (expectedUuid != null) {
+        ValidationException.check(
+            expectedUuid.equals(metadata.uuid()),
+            "Table UUID mismatch: expected %s, found %s in %s",
+            expectedUuid,
+            metadata.uuid(),
+            metadataFileLocation);
+        ValidationException.check(
+            Objects.equals(tableLocation, metadata.location()),
+            "Table location mismatch: expected %s, found %s in %s",
+            tableLocation,
+            metadata.location(),
+            metadataFileLocation);
+      }
+
+      this.staticMetadata = metadata;
     }
     return staticMetadata;
   }

@@ -331,10 +331,16 @@ public class TableMetadataParser {
   }
 
   public static TableMetadata read(InputFile file) {
+    return read(file, null);
+  }
+
+  static TableMetadata read(InputFile file, String fallbackLocation) {
     Codec codec = Codec.fromFileName(file.location());
     try (InputStream is =
         codec == Codec.GZIP ? new GZIPInputStream(file.newStream()) : file.newStream()) {
-      return fromJson(file, JsonUtil.mapper().readValue(is, JsonNode.class));
+      JsonNode metadata = JsonUtil.mapper().readValue(is, JsonNode.class);
+      return fromJson(
+          file.location(), metadata, metadata.hasNonNull(LOCATION) ? null : fallbackLocation);
     } catch (IOException e) {
       throw new RuntimeIOException(e, "Failed to read file: %s", file.location());
     }
