@@ -35,35 +35,54 @@ import org.apache.iceberg.util.StructProjection;
 class StaticDataTask implements DataTask {
 
   static <T> DataTask of(
+      Table table,
+      Schema tableSchema,
+      Schema projectedSchema,
+      Iterable<T> values,
+      Function<T, Row> transform) {
+    String location = TableUtil.metadataFileLocation(table);
+    if (location != null) {
+      return of(table.io().newInputFile(location), tableSchema, projectedSchema, values, transform);
+    }
+
+    // Catalog-managed rows have no file to open. Use the table base and charge no file bytes.
+    DataFiles.Builder metadata =
+        DataFiles.builder(PartitionSpec.unpartitioned())
+            .withPath(table.location())
+            .withFileSizeInBytes(0L);
+    return of(metadata, tableSchema, projectedSchema, values, transform);
+  }
+
+  static <T> DataTask of(
       InputFile metadata,
       Schema tableSchema,
       Schema projectedSchema,
       Iterable<T> values,
       Function<T, Row> transform) {
-    return new StaticDataTask(
-        metadata,
+    return of(
+        DataFiles.builder(PartitionSpec.unpartitioned()).withInputFile(metadata),
         tableSchema,
         projectedSchema,
-        Lists.newArrayList(Iterables.transform(values, transform::apply)).toArray(new Row[0]));
+        values,
+        transform);
+  }
+
+  private static <T> DataTask of(
+      DataFiles.Builder metadata,
+      Schema tableSchema,
+      Schema projectedSchema,
+      Iterable<T> values,
+      Function<T, Row> transform) {
+    Row[] rows =
+        Lists.newArrayList(Iterables.transform(values, transform::apply)).toArray(new Row[0]);
+    DataFile file = metadata.withRecordCount(rows.length).withFormat(FileFormat.METADATA).build();
+    return new StaticDataTask(file, tableSchema, projectedSchema, rows);
   }
 
   private final DataFile metadataFile;
   private final StructLike[] rows;
   private final Schema tableSchema;
   private final Schema projectedSchema;
-
-  private StaticDataTask(
-      InputFile metadata, Schema tableSchema, Schema projectedSchema, StructLike[] rows) {
-    this.tableSchema = tableSchema;
-    this.projectedSchema = projectedSchema;
-    this.metadataFile =
-        DataFiles.builder(PartitionSpec.unpartitioned())
-            .withInputFile(metadata)
-            .withRecordCount(rows.length)
-            .withFormat(FileFormat.METADATA)
-            .build();
-    this.rows = rows;
-  }
 
   StaticDataTask(
       DataFile metadataFile, Schema tableSchema, Schema projectedSchema, StructLike[] rows) {

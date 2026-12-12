@@ -20,6 +20,7 @@ package org.apache.iceberg;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.relocated.com.google.common.collect.Maps;
@@ -86,17 +87,16 @@ public class ManifestsTable extends BaseMetadataTable {
     String location = scan.snapshot().manifestListLocation();
     Map<Integer, PartitionSpec> specs = Maps.newHashMap(table().specs());
 
-    return StaticDataTask.of(
-        io.newInputFile(
-            location != null ? location : table().operations().current().metadataFileLocation()),
-        schema(),
-        scan.schema(),
-        scan.snapshot().allManifests(io),
+    Iterable<ManifestFile> manifests = scan.snapshot().allManifests(io);
+    Function<ManifestFile, StaticDataTask.Row> toRow =
         manifest -> {
           PartitionSpec spec = specs.get(manifest.partitionSpecId());
           StaticDataTask.Row row = ManifestsTable.manifestFileToRow(spec, manifest);
           return v4 ? V4ManifestsTable.legacyRow(row) : row;
-        });
+        };
+    return location != null
+        ? StaticDataTask.of(io.newInputFile(location), schema(), scan.schema(), manifests, toRow)
+        : StaticDataTask.of(table(), schema(), scan.schema(), manifests, toRow);
   }
 
   private class ManifestsTableScan extends StaticTableScan {

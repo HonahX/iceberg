@@ -61,11 +61,14 @@ public class MetadataLogEntriesTable extends BaseMetadataTable {
     TableMetadata current = table().operations().current();
     List<TableMetadata.MetadataLogEntry> metadataLogEntries =
         Lists.newArrayList(current.previousFiles().listIterator());
-    metadataLogEntries.add(
-        new TableMetadata.MetadataLogEntry(
-            current.lastUpdatedMillis(), current.metadataFileLocation()));
+    if (current.metadataFileLocation() != null) {
+      metadataLogEntries.add(
+          new TableMetadata.MetadataLogEntry(
+              current.lastUpdatedMillis(), current.metadataFileLocation()));
+    }
+
     return StaticDataTask.of(
-        table().io().newInputFile(current.metadataFileLocation()),
+        table(),
         schema(),
         scan.schema(),
         metadataLogEntries,

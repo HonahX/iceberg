@@ -66,11 +66,7 @@ public class HistoryTable extends BaseMetadataTable {
 
   private DataTask task(TableScan scan) {
     return StaticDataTask.of(
-        table().io().newInputFile(table().operations().current().metadataFileLocation()),
-        schema(),
-        scan.schema(),
-        table().history(),
-        convertHistoryEntryFunc(table()));
+        table(), schema(), scan.schema(), table().history(), convertHistoryEntryFunc(table()));
   }
 
   private class HistoryScan extends StaticTableScan {

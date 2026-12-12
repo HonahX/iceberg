@@ -151,8 +151,7 @@ public class AllManifestsTable extends BaseMetadataTable {
                       snap.snapshotId());
                 } else {
                   return StaticDataTask.of(
-                      io.newInputFile(
-                          ((BaseTable) table()).operations().current().metadataFileLocation()),
+                      table(),
                       tableSchema(),
                       schema(),
                       snap.allManifests(io),
