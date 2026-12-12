@@ -33,6 +33,7 @@ public class ResourcePaths {
       "/v1/{prefix}/namespaces/{namespace}/properties";
   public static final String V1_TABLES = "/v1/{prefix}/namespaces/{namespace}/tables";
   public static final String V1_TABLE = "/v1/{prefix}/namespaces/{namespace}/tables/{table}";
+  public static final String V2_TABLE = "/v2/{prefix}/namespaces/{namespace}/tables/{table}";
   public static final String V1_TABLE_CREDENTIALS =
       "/v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials";
   public static final String V1_TABLE_REMOTE_SIGN =
@@ -97,8 +98,16 @@ public class ResourcePaths {
   }
 
   public String table(TableIdentifier ident) {
+    return table(ident, "v1");
+  }
+
+  String loadTable(TableIdentifier ident, Endpoint endpoint) {
+    return table(ident, Endpoint.V2_LOAD_TABLE.equals(endpoint) ? "v2" : "v1");
+  }
+
+  private String table(TableIdentifier ident, String version) {
     return SLASH.join(
-        "v1",
+        version,
         prefix,
         "namespaces",
         pathEncode(ident.namespace()),

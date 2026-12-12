@@ -245,6 +245,15 @@ public class TestResourcePaths {
   }
 
   @Test
+  void loadTableV2EncodesNamesWithAndWithoutPrefix() {
+    TableIdentifier ident = TableIdentifier.of("a/b", "ns", "t+1");
+    assertThat(withPrefix.loadTable(ident, Endpoint.V2_LOAD_TABLE))
+        .isEqualTo("v2/ws/catalog/namespaces/a%2Fb%1Fns/tables/t%2B1");
+    assertThat(withoutPrefix.loadTable(ident, Endpoint.V2_LOAD_TABLE))
+        .isEqualTo("v2/namespaces/a%2Fb%1Fns/tables/t%2B1");
+  }
+
+  @Test
   public void testTable() {
     TableIdentifier ident = TableIdentifier.of("ns", "table");
     assertThat(withPrefix.table(ident)).isEqualTo("v1/ws/catalog/namespaces/ns/tables/table");
