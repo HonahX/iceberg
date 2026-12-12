@@ -35,6 +35,7 @@ import java.util.Map;
 import org.apache.iceberg.GenericBlobMetadata;
 import org.apache.iceberg.GenericStatisticsFile;
 import org.apache.iceberg.ScanTask;
+import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableList;
@@ -118,6 +119,24 @@ public class TestSparkScan extends TestBaseWithCatalog {
   @AfterEach
   public void removeTables() {
     sql("DROP TABLE IF EXISTS %s", tableName);
+  }
+
+  @Test
+  void readsInheritedRowLineageWithVectorizationEnabled() throws NoSuchTableException {
+    sql(
+        "CREATE TABLE %s (id BIGINT) USING iceberg TBLPROPERTIES "
+            + "('format-version'='4', 'write.format.default'='%s', 'read.orc.vectorization.enabled'='true')",
+        tableName, format);
+    spark.range(2).coalesce(1).writeTo(tableName).append();
+
+    Snapshot snapshot = validationCatalog.loadTable(tableIdent).currentSnapshot();
+    long firstRowId = snapshot.firstRowId();
+    assertEquals(
+        "Read inherited row IDs and sequence numbers from the data file",
+        List.of(
+            row(firstRowId, snapshot.sequenceNumber()),
+            row(firstRowId + 1, snapshot.sequenceNumber())),
+        sql("SELECT _row_id, _last_updated_sequence_number FROM %s ORDER BY id", tableName));
   }
 
   @Test
